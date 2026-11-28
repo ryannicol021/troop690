@@ -4983,11 +4983,11 @@ function EagleDignitariesPanel({
 
 type EagleScriptBlock={
   id:string;
-  type:'speaker'|'paragraph'|'note'|'optional'|'pageBreak';
+  type:'speaker'|'paragraph'|'note'|'section'|'pageBreak';
   title:string;
   speaker:string;
   color:string;
-  enabled:boolean;
+  optional:boolean;
   html:string;
 };
 
