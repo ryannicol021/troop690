@@ -7422,17 +7422,22 @@ function eagleScriptNormalize(raw:any){
     'speaker',
     'paragraph',
     'note',
-    'optional',
+    'section',
     'pageBreak'
   ];
 
   const blocks=
     Array.isArray(source.blocks)?
       source.blocks.slice(0,300).map((b:any)=>{
+        const oldType=String(b?.type||'');
+        const legacyOptional=oldType==='optional';
+
         const type=
-          allowedTypes.includes(String(b?.type))?
-            String(b.type):
-            'paragraph';
+          allowedTypes.includes(oldType)?
+            oldType:
+            legacyOptional?
+              'section':
+              'paragraph';
 
         const color=
           /^#[0-9a-f]{6}$/i.test(String(b?.color||''))?
@@ -7447,7 +7452,10 @@ function eagleScriptNormalize(raw:any){
           title:String(b?.title||'').slice(0,200),
           speaker:String(b?.speaker||'').slice(0,200),
           color,
-          enabled:b?.enabled!==false,
+          optional:
+            legacyOptional?
+              true:
+              b?.optional===true,
           html:eagleScriptCleanHtml(b?.html)
         };
       }):
