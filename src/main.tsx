@@ -5476,8 +5476,8 @@ function EagleScriptPanel({
       id,
       type,
       title:
-        type==='optional'?
-          'Optional Section':
+        type==='section'?
+          'New Section':
         type==='note'?
           'Stage Direction':
           '',
@@ -5486,7 +5486,7 @@ function EagleScriptPanel({
           'Speaker Name':
           '',
       color:'#003F87',
-      enabled:true,
+      optional:false,
       html:'<p></p>'
     };
 
@@ -5763,7 +5763,7 @@ function EagleScriptPanel({
         'speaker',
         'paragraph',
         'note',
-        'optional',
+        'section',
         'pageBreak'
       ];
 
@@ -5774,10 +5774,15 @@ function EagleScriptPanel({
           'Eagle Scout Court of Honor Script'
         ),
         blocks:parsed.blocks.map((block:any)=>{
+          const oldType=String(block?.type||'');
+          const legacyOptional=oldType==='optional';
+
           const type=
-            allowedTypes.includes(block?.type)?
-              block.type:
-              'paragraph';
+            allowedTypes.includes(oldType)?
+              oldType:
+              legacyOptional?
+                'section':
+                'paragraph';
 
           return {
             id:crypto.randomUUID(),
@@ -5790,7 +5795,10 @@ function EagleScriptPanel({
               )?
                 String(block.color):
                 '#003F87',
-            enabled:block?.enabled!==false,
+            optional:
+              legacyOptional?
+                true:
+                block?.optional===true,
             html:eagleScriptSanitizeHtml(
               String(block?.html||'')
             )
@@ -6028,9 +6036,9 @@ function EagleScriptPanel({
 
           <button
             type="button"
-            onClick={()=>addBlock('optional')}
+            onClick={()=>addBlock('section')}
           >
-            Optional Section
+            Section
           </button>
 
           <button
@@ -6160,12 +6168,12 @@ function EagleScriptPanel({
             </div>
           }
 
-          {block.type==='optional'&&
+          {block.type==='section'&&
             <div className="eagle-script-block-heading">
               {editing?
                 <>
                   <label>
-                    Optional Section Title
+                    Section Title
                     <input
                       value={block.title}
                       onChange={e=>
@@ -6179,14 +6187,14 @@ function EagleScriptPanel({
                   <label className="eagle-script-checkbox">
                     <input
                       type="checkbox"
-                      checked={block.enabled}
+                      checked={block.optional}
                       onChange={e=>
                         updateBlock(block.id,{
-                          enabled:e.target.checked
+                          optional:e.target.checked
                         })
                       }
                     />
-                    Include this section
+                    Optional
                   </label>
                 </>:
                 <strong>{block.title}</strong>
