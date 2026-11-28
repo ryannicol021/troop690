@@ -5004,6 +5004,63 @@ type EagleScriptExportVariables={
   troopNumber:string;
 };
 
+function eagleScriptVariableFields(
+  title:string,
+  blocks:EagleScriptBlock[]
+):Array<'firstName'|'lastName'|'date'|'troopNumber'>{
+  const source=[
+    title,
+    ...blocks.flatMap(block=>[
+      block.speaker,
+      block.title,
+      block.html
+    ])
+  ].join('\n');
+
+  const keys=Array.from(
+    source.matchAll(/\{\{\s*([^}]+?)\s*\}\}/g),
+    match=>match[1].trim()
+  );
+
+  const fields:Array<
+    'firstName'|'lastName'|'date'|'troopNumber'
+  >=[];
+
+  const add=(field:
+    'firstName'|'lastName'|'date'|'troopNumber'
+  )=>{
+    if(!fields.includes(field))
+      fields.push(field);
+  };
+
+  for(const key of keys){
+    switch(key){
+      case 'scout.firstName':
+        add('firstName');
+        break;
+
+      case 'scout.lastName':
+        add('lastName');
+        break;
+
+      case 'scout.fullName':
+        add('firstName');
+        add('lastName');
+        break;
+
+      case 'date':
+        add('date');
+        break;
+
+      case 'troop.number':
+        add('troopNumber');
+        break;
+    }
+  }
+
+  return fields;
+}
+
 function eagleScriptSanitizeHtml(value:string):string{
   const parsed=new DOMParser().parseFromString(
     String(value||'').slice(0,50000),
@@ -5178,13 +5235,6 @@ function eagleScriptBuildDocx(
 
   for(const block of script.blocks){
 
-    if(
-      block.type==='optional'&&
-      !block.enabled
-    ){
-      continue;
-    }
-
     if(block.type==='pageBreak'){
       children.push(
         new Paragraph({
@@ -5230,7 +5280,7 @@ function eagleScriptBuildDocx(
 
     if(
       (
-        block.type==='optional'||
+        block.type==='section'||
         block.type==='note'
       )&&
       block.title.trim()
@@ -5250,7 +5300,7 @@ function eagleScriptBuildDocx(
               ),
               font:'Times New Roman',
               size:28,
-              bold:block.type==='optional',
+              bold:block.type==='section',
               italics:block.type==='note'
             })
           ]
@@ -5354,8 +5404,10 @@ function EagleScriptPanel({
   const [message,setMessage]=useState('');
   const [activeBlockId,setActiveBlockId]=useState('');
   const [showVariables,setShowVariables]=useState(false);
-  const [showDocxOptions,setShowDocxOptions]=
-    useState(false);
+  const [
+    selectedOptionalSectionIds,
+    setSelectedOptionalSectionIds
+  ]=useState<string[]>([]);
   
   const [exportVariables,setExportVariables]=
     useState<EagleScriptExportVariables>(()=>({
@@ -5634,87 +5686,68 @@ function EagleScriptPanel({
   const downloadDocx=async()=>{
     setError('');
     setMessage('');
-  
+
     const current=getCurrentScript();
-    const source=JSON.stringify(current);
-  
-    const needsFirstName=
-      /\{\{\s*scout\.(firstName|fullName)\s*\}\}/
-        .test(source);
-  
-    const needsLastName=
-      /\{\{\s*scout\.(lastName|fullName)\s*\}\}/
-        .test(source);
-  
-    const needsDate=
-      /\{\{\s*date\s*\}\}/.test(source);
-  
-    const needsTroopNumber=
-      /\{\{\s*troop\.number\s*\}\}/.test(source);
-  
-    if(
-      needsFirstName&&
-      !exportVariables.firstName.trim()
-    ){
-      setError(
-        'Enter the Scout First Name for this export.'
-      );
-      return;
+
+    const includedScript:EagleScriptDocument={
+      ...current,
+      blocks:current.blocks.filter(block=>
+        !block.optional||
+        selectedOptionalSectionIds.includes(block.id)
+      )
+    };
+
+    const requiredFields=eagleScriptVariableFields(
+      includedScript.title,
+      includedScript.blocks
+    );
+
+    const fieldLabels:Record<string,string>={
+      firstName:'Scout First Name',
+      lastName:'Scout Last Name',
+      date:'Date',
+      troopNumber:'Troop Number'
+    };
+
+    for(const field of requiredFields){
+      if(!exportVariables[field].trim()){
+        setError(
+          `Enter ${fieldLabels[field]} for this export.`
+        );
+        return;
+      }
     }
-  
-    if(
-      needsLastName&&
-      !exportVariables.lastName.trim()
-    ){
-      setError(
-        'Enter the Scout Last Name for this export.'
-      );
-      return;
-    }
-  
-    if(needsDate&&!exportVariables.date){
-      setError('Choose the date for this export.');
-      return;
-    }
-  
-    if(
-      needsTroopNumber&&
-      !exportVariables.troopNumber.trim()
-    ){
-      setError('Enter the Troop Number for this export.');
-      return;
-    }
-  
+
     try{
       const documentFile=eagleScriptBuildDocx(
-        current,
+        includedScript,
         exportVariables
       );
-  
+
       const blob=await Packer.toBlob(documentFile);
       const url=URL.createObjectURL(blob);
-  
+
       const filename=
-        current.title
+        includedScript.title
           .replace(/[^a-z0-9]+/gi,'-')
           .replace(/^-|-$/g,'')
           .toLowerCase()||
         'eagle-scout-script';
-  
+
       const anchor=document.createElement('a');
-  
+
       anchor.href=url;
       anchor.download=`${filename}.docx`;
-  
+
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
-  
+
       window.setTimeout(
         ()=>URL.revokeObjectURL(url),
         1000
       );
-  
+
       setMessage('DOCX exported.');
     }catch(e:any){
       setError(
@@ -5822,6 +5855,16 @@ function EagleScriptPanel({
     }
   };
 
+  const includedBlocks=script.blocks.filter(block=>
+    !block.optional||
+    selectedOptionalSectionIds.includes(block.id)
+  );
+
+  const variableFields=eagleScriptVariableFields(
+    script.title,
+    includedBlocks
+  );
+  
   if(loading)
     return <div className="muted">Loading script…</div>;
 
@@ -5836,88 +5879,82 @@ function EagleScriptPanel({
       <p className="muted">{message}</p>
     }
 
-    <div className="eagle-script-actions">
-  <button
-    type="button"
-    onClick={()=>
-      setShowDocxOptions(value=>!value)
+    {!editing&&
+      <div className="eagle-script-export-options">
+        <h2>Export Court of Honor Script</h2>
+
+        <p className="muted">
+          Select the optional sections to include, then
+          provide the information needed for this script.
+        </p>
+
+        <div className="eagle-script-optional-sections">
+          <strong>Optional Sections</strong>
+
+          {script.blocks.some(block=>
+            block.type==='section'&&block.optional
+          )?
+            script.blocks
+              .filter(block=>
+                block.type==='section'&&block.optional
+              )
+              .map(block=>
+                <label
+                  key={block.id}
+                  className="eagle-script-checkbox"
+                >
+                  <input
+                    type="checkbox"
+                    checked={selectedOptionalSectionIds.includes(
+                      block.id
+                    )}
+                    onChange={e=>
+                      setSelectedOptionalSectionIds(current=>
+                        e.target.checked?
+                          [...current,block.id]:
+                          current.filter(id=>id!==block.id)
+                      )
+                    }
+                  />
+                  Include this section: {block.title||'Untitled Section'}
+                </label>
+              ):
+              <p className="muted">
+                There are no optional sections.
+              </p>
+          }
+        </div>
+
+        {variableFields.map(field=>
+          <label key={field}>
+            {{
+              firstName:'Scout First Name',
+              lastName:'Scout Last Name',
+              date:'Date',
+              troopNumber:'Troop Number'
+            }[field]}
+            <input
+              type={field==='date'?'date':'text'}
+              value={exportVariables[field]}
+              onChange={e=>
+                setExportVariables(current=>({
+                  ...current,
+                  [field]:e.target.value
+                }))
+              }
+            />
+          </label>
+        )}
+
+        <button
+          type="button"
+          className="primary"
+          onClick={downloadDocx}
+        >
+          Download DOCX
+        </button>
+      </div>
     }
-  >
-    {showDocxOptions?
-      'Hide DOCX Options':
-      'Export DOCX'}
-  </button>
-</div>
-
-{showDocxOptions&&
-  <div className="eagle-script-export-options">
-    <p className="muted">
-      Enter the values for any variables used in this script.
-      These values apply only to the exported document.
-    </p>
-
-    <label>
-      Scout First Name
-      <input
-        value={exportVariables.firstName}
-        onChange={e=>
-          setExportVariables(current=>({
-            ...current,
-            firstName:e.target.value
-          }))
-        }
-      />
-    </label>
-
-    <label>
-      Scout Last Name
-      <input
-        value={exportVariables.lastName}
-        onChange={e=>
-          setExportVariables(current=>({
-            ...current,
-            lastName:e.target.value
-          }))
-        }
-      />
-    </label>
-
-    <label>
-      Date
-      <input
-        type="date"
-        value={exportVariables.date}
-        onChange={e=>
-          setExportVariables(current=>({
-            ...current,
-            date:e.target.value
-          }))
-        }
-      />
-    </label>
-
-    <label>
-      Troop Number
-      <input
-        value={exportVariables.troopNumber}
-        onChange={e=>
-          setExportVariables(current=>({
-            ...current,
-            troopNumber:e.target.value
-          }))
-        }
-      />
-    </label>
-
-    <button
-      type="button"
-      className="primary"
-      onClick={downloadDocx}
-    >
-      Download DOCX
-    </button>
-  </div>
-}
 
     {editing&&
       <>
@@ -6058,10 +6095,7 @@ function EagleScriptPanel({
       </>
     }
 
-    {!editing&&
-      <h2>{script.title}</h2>
-    }
-
+  {editing&&
     <div className="eagle-script-blocks">
       {script.blocks.map((block,index)=>{
         if(
@@ -6286,6 +6320,7 @@ function EagleScriptPanel({
         </section>;
       })}
     </div>
+    }
 
     {dirty&&editing&&
       <p className="muted">
