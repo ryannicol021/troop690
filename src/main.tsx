@@ -13,6 +13,16 @@ import {
 } from 'react-router-dom';
 import './styles.css';
 import {api,post,put} from './lib/api';
+import {
+  AlignmentType,
+  Document as WordDocument,
+  PageBreak,
+  Paragraph,
+  Packer,
+  TextRun
+} from 'docx';
+
+import {htmlToContent} from 'docx/html';
 
 const nav=[['/','Home','public'],['/eagles','Eagle Scouts','public'],['/calendar','Calendar','CAL'],['/photos','Photos','PHV'],['/leadership','Leadership','public'],['/advancement','Advancement','public'],['/uniform','Scout Uniform','public']];
 const adminNav=[['/email','Email','EML'],['/member-info','Member Info','MIV'],['/administration','Administration','__ADMIN_ROLE__']];
@@ -4987,6 +4997,339 @@ type EagleScriptDocument={
   blocks:EagleScriptBlock[];
 };
 
+type EagleScriptExportVariables={
+  firstName:string;
+  lastName:string;
+  date:string;
+  troopNumber:string;
+};
+
+function eagleScriptSanitizeHtml(value:string):string{
+  const parsed=new DOMParser().parseFromString(
+    String(value||'').slice(0,50000),
+    'text/html'
+  );
+
+  const output=document.createElement('div');
+
+  const allowed=new Set([
+    'b','strong','i','em','u',
+    'p','div','br','ul','ol','li',
+    'blockquote','sub','sup','span'
+  ]);
+
+  const blocked=new Set([
+    'script','style','iframe','object',
+    'svg','math','img','video','audio',
+    'source','link','meta','form',
+    'input','button'
+  ]);
+
+  const copy=(source:Node,target:Node)=>{
+    for(const child of Array.from(source.childNodes)){
+      if(child.nodeType===Node.TEXT_NODE){
+        target.appendChild(
+          document.createTextNode(
+            child.textContent||''
+          )
+        );
+        continue;
+      }
+
+      if(child.nodeType!==Node.ELEMENT_NODE)
+        continue;
+
+      const element=child as Element;
+      const name=element.tagName.toLowerCase();
+
+      if(blocked.has(name))
+        continue;
+
+      if(allowed.has(name)){
+        const safe=document.createElement(name);
+        target.appendChild(safe);
+        copy(element,safe);
+      }else{
+        copy(element,target);
+      }
+    }
+  };
+
+  copy(parsed.body,output);
+
+  return output.innerHTML;
+}
+
+function eagleScriptTodayISO(){
+  const now=new Date();
+
+  return [
+    now.getFullYear(),
+    String(now.getMonth()+1).padStart(2,'0'),
+    String(now.getDate()).padStart(2,'0')
+  ].join('-');
+}
+
+function eagleScriptResolveVariables(
+  text:string,
+  variables:EagleScriptExportVariables
+){
+  const firstName=variables.firstName.trim();
+  const lastName=variables.lastName.trim();
+
+  const match=/^(\d{4})-(\d{2})-(\d{2})$/
+    .exec(variables.date);
+
+  const dateLabel=match?
+    new Date(
+      Number(match[1]),
+      Number(match[2])-1,
+      Number(match[3])
+    ).toLocaleDateString('en-US',{
+      month:'long',
+      day:'numeric',
+      year:'numeric'
+    }):
+    variables.date;
+
+  const values:Record<string,string>={
+    'scout.firstName':firstName,
+    'scout.lastName':lastName,
+    'scout.fullName':
+      [firstName,lastName]
+        .filter(Boolean)
+        .join(' '),
+    date:dateLabel,
+    'troop.number':variables.troopNumber.trim()
+  };
+
+  return String(text||'').replace(
+    /\{\{\s*([^}]+?)\s*\}\}/g,
+    (token,key)=>{
+      const cleanKey=key.trim();
+
+      return Object.prototype.hasOwnProperty.call(
+        values,
+        cleanKey
+      )?
+        values[cleanKey]:
+        token;
+    }
+  );
+}
+
+function eagleScriptResolveHtml(
+  html:string,
+  variables:EagleScriptExportVariables
+){
+  const safeHtml=eagleScriptSanitizeHtml(html);
+
+  const parsed=new DOMParser().parseFromString(
+    safeHtml,
+    'text/html'
+  );
+
+  const walker=parsed.createTreeWalker(
+    parsed.body,
+    NodeFilter.SHOW_TEXT
+  );
+
+  const textNodes:Text[]=[];
+
+  while(walker.nextNode()){
+    textNodes.push(walker.currentNode as Text);
+  }
+
+  for(const node of textNodes){
+    node.data=eagleScriptResolveVariables(
+      node.data,
+      variables
+    );
+  }
+
+  return parsed.body.innerHTML;
+}
+
+function eagleScriptBuildDocx(
+  script:EagleScriptDocument,
+  variables:EagleScriptExportVariables
+){
+  const children:any[]=[];
+
+  const title=eagleScriptResolveVariables(
+    script.title,
+    variables
+  );
+
+  children.push(
+    new Paragraph({
+      alignment:AlignmentType.CENTER,
+      spacing:{after:240},
+      children:[
+        new TextRun({
+          text:title,
+          font:'Times New Roman',
+          size:28,
+          bold:true
+        })
+      ]
+    })
+  );
+
+  for(const block of script.blocks){
+
+    if(
+      block.type==='optional'&&
+      !block.enabled
+    ){
+      continue;
+    }
+
+    if(block.type==='pageBreak'){
+      children.push(
+        new Paragraph({
+          children:[new PageBreak()]
+        })
+      );
+
+      continue;
+    }
+
+    if(block.type==='speaker'){
+      const speaker=eagleScriptResolveVariables(
+        block.speaker,
+        variables
+      ).trim();
+
+      const color=
+        /^#[0-9a-f]{6}$/i.test(block.color)?
+          block.color.slice(1).toUpperCase():
+          '003F87';
+
+      if(speaker){
+        children.push(
+          new Paragraph({
+            keepNext:true,
+            spacing:{
+              before:160,
+              after:80
+            },
+            children:[
+              new TextRun({
+                text:speaker,
+                font:'Times New Roman',
+                size:28,
+                bold:true,
+                color
+              })
+            ]
+          })
+        );
+      }
+    }
+
+    if(
+      (
+        block.type==='optional'||
+        block.type==='note'
+      )&&
+      block.title.trim()
+    ){
+      children.push(
+        new Paragraph({
+          keepNext:true,
+          spacing:{
+            before:120,
+            after:80
+          },
+          children:[
+            new TextRun({
+              text:eagleScriptResolveVariables(
+                block.title,
+                variables
+              ),
+              font:'Times New Roman',
+              size:28,
+              bold:block.type==='optional',
+              italics:block.type==='note'
+            })
+          ]
+        })
+      );
+    }
+
+    const resolvedHtml=eagleScriptResolveHtml(
+      block.html,
+      variables
+    );
+
+    const styles=[
+      "font-family:'Times New Roman'",
+      'font-size:14pt'
+    ];
+
+    if(block.type==='speaker'){
+      const color=
+        /^#[0-9a-f]{6}$/i.test(block.color)?
+          block.color:
+          '#003F87';
+
+      styles.push(`color:${color}`);
+    }
+
+    if(block.type==='note')
+      styles.push('font-style:italic');
+
+    const html=
+      `<div style="${styles.join(';')}">`+
+      `${resolvedHtml||'<p></p>'}`+
+      `</div>`;
+
+    children.push(
+      ...htmlToContent(html)
+    );
+  }
+
+  return new WordDocument({
+    creator:'Troop 690',
+    title,
+
+    styles:{
+      default:{
+        document:{
+          run:{
+            font:'Times New Roman',
+            size:28
+          },
+          paragraph:{
+            spacing:{after:120}
+          }
+        }
+      }
+    },
+
+    sections:[
+      {
+        properties:{
+          page:{
+            size:{
+              width:12240,
+              height:15840
+            },
+            margin:{
+              top:1440,
+              right:1440,
+              bottom:1440,
+              left:1440
+            }
+          }
+        },
+        children
+      }
+    ]
+  });
+}
+
 function EagleScriptPanel({
   mode,
   canEdit,
@@ -5011,6 +5354,16 @@ function EagleScriptPanel({
   const [message,setMessage]=useState('');
   const [activeBlockId,setActiveBlockId]=useState('');
   const [showVariables,setShowVariables]=useState(false);
+  const [showDocxOptions,setShowDocxOptions]=
+    useState(false);
+  
+  const [exportVariables,setExportVariables]=
+    useState<EagleScriptExportVariables>(()=>({
+      firstName:'',
+      lastName:'',
+      date:eagleScriptTodayISO(),
+      troopNumber:'690'
+    }));
 
   const editors=useRef<
     Record<string,HTMLDivElement|null>
@@ -5278,6 +5631,99 @@ function EagleScriptPanel({
     URL.revokeObjectURL(url);
   };
 
+  const downloadDocx=async()=>{
+    setError('');
+    setMessage('');
+  
+    const current=getCurrentScript();
+    const source=JSON.stringify(current);
+  
+    const needsFirstName=
+      /\{\{\s*scout\.(firstName|fullName)\s*\}\}/
+        .test(source);
+  
+    const needsLastName=
+      /\{\{\s*scout\.(lastName|fullName)\s*\}\}/
+        .test(source);
+  
+    const needsDate=
+      /\{\{\s*date\s*\}\}/.test(source);
+  
+    const needsTroopNumber=
+      /\{\{\s*troop\.number\s*\}\}/.test(source);
+  
+    if(
+      needsFirstName&&
+      !exportVariables.firstName.trim()
+    ){
+      setError(
+        'Enter the Scout First Name for this export.'
+      );
+      return;
+    }
+  
+    if(
+      needsLastName&&
+      !exportVariables.lastName.trim()
+    ){
+      setError(
+        'Enter the Scout Last Name for this export.'
+      );
+      return;
+    }
+  
+    if(needsDate&&!exportVariables.date){
+      setError('Choose the date for this export.');
+      return;
+    }
+  
+    if(
+      needsTroopNumber&&
+      !exportVariables.troopNumber.trim()
+    ){
+      setError('Enter the Troop Number for this export.');
+      return;
+    }
+  
+    try{
+      const documentFile=eagleScriptBuildDocx(
+        current,
+        exportVariables
+      );
+  
+      const blob=await Packer.toBlob(documentFile);
+      const url=URL.createObjectURL(blob);
+  
+      const filename=
+        current.title
+          .replace(/[^a-z0-9]+/gi,'-')
+          .replace(/^-|-$/g,'')
+          .toLowerCase()||
+        'eagle-scout-script';
+  
+      const anchor=document.createElement('a');
+  
+      anchor.href=url;
+      anchor.download=`${filename}.docx`;
+  
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+  
+      window.setTimeout(
+        ()=>URL.revokeObjectURL(url),
+        1000
+      );
+  
+      setMessage('DOCX exported.');
+    }catch(e:any){
+      setError(
+        e?.message||
+        'Unable to export the DOCX document.'
+      );
+    }
+  };
+
   const importEagleScript=async(
     event:React.ChangeEvent<HTMLInputElement>
   )=>{
@@ -5345,7 +5791,9 @@ function EagleScriptPanel({
                 String(block.color):
                 '#003F87',
             enabled:block?.enabled!==false,
-            html:String(block?.html||'')
+            html:eagleScriptSanitizeHtml(
+              String(block?.html||'')
+            )
           } as EagleScriptBlock;
         })
       };
@@ -5379,6 +5827,89 @@ function EagleScriptPanel({
     {message&&
       <p className="muted">{message}</p>
     }
+
+    <div className="eagle-script-actions">
+  <button
+    type="button"
+    onClick={()=>
+      setShowDocxOptions(value=>!value)
+    }
+  >
+    {showDocxOptions?
+      'Hide DOCX Options':
+      'Export DOCX'}
+  </button>
+</div>
+
+{showDocxOptions&&
+  <div className="eagle-script-export-options">
+    <p className="muted">
+      Enter the values for any variables used in this script.
+      These values apply only to the exported document.
+    </p>
+
+    <label>
+      Scout First Name
+      <input
+        value={exportVariables.firstName}
+        onChange={e=>
+          setExportVariables(current=>({
+            ...current,
+            firstName:e.target.value
+          }))
+        }
+      />
+    </label>
+
+    <label>
+      Scout Last Name
+      <input
+        value={exportVariables.lastName}
+        onChange={e=>
+          setExportVariables(current=>({
+            ...current,
+            lastName:e.target.value
+          }))
+        }
+      />
+    </label>
+
+    <label>
+      Date
+      <input
+        type="date"
+        value={exportVariables.date}
+        onChange={e=>
+          setExportVariables(current=>({
+            ...current,
+            date:e.target.value
+          }))
+        }
+      />
+    </label>
+
+    <label>
+      Troop Number
+      <input
+        value={exportVariables.troopNumber}
+        onChange={e=>
+          setExportVariables(current=>({
+            ...current,
+            troopNumber:e.target.value
+          }))
+        }
+      />
+    </label>
+
+    <button
+      type="button"
+      className="primary"
+      onClick={downloadDocx}
+    >
+      Download DOCX
+    </button>
+  </div>
+}
 
     {editing&&
       <>
@@ -5450,6 +5981,7 @@ function EagleScriptPanel({
 
           <button
             type="button"
+            onMouseDown={e=>e.preventDefault()}
             onClick={()=>setShowVariables(v=>!v)}
           >
             Insert Variable
@@ -5705,6 +6237,33 @@ function EagleScriptPanel({
               }
               onFocus={()=>setActiveBlockId(block.id)}
               onInput={markDirty}
+              onPaste={e=>{
+                e.preventDefault();
+              
+                const html=e.clipboardData.getData('text/html');
+                const text=e.clipboardData.getData('text/plain');
+              
+                if(html){
+                  document.execCommand(
+                    'insertHTML',
+                    false,
+                    eagleScriptSanitizeHtml(html)
+                  );
+                }else{
+                  document.execCommand(
+                    'insertText',
+                    false,
+                    text
+                  );
+                }
+              
+                syncBlock(
+                  block.id,
+                  e.currentTarget.innerHTML
+                );
+              
+                markDirty();
+              }}
               onBlur={()=>
                 syncBlock(block.id)
               }
@@ -5904,6 +6463,7 @@ function EagleResources({me}:{me:any}){
     if(hasUnsavedChanges){
       resetDrafts();
       setDignitaryDirty(false);
+      setScriptDirty(false);
     }
 
     setError('');
@@ -5923,6 +6483,7 @@ function EagleResources({me}:{me:any}){
     if(hasUnsavedChanges){
       resetDrafts();
       setDignitaryDirty(false);
+      setScriptDirty(false);
     }
 
     setError('');
@@ -6299,6 +6860,7 @@ function EagleResources({me}:{me:any}){
       <section className="card eagle-resource-placeholder">
         <h2>Script</h2>
           <EagleScriptPanel
+            key={mode}
             mode={mode==='update'?'edit':'view'}
             canEdit={canEdit}
             onDirtyChange={setScriptDirty}
