@@ -7504,9 +7504,10 @@ async function eagleScriptStorageShape(
 app.get(
   '/api/eagle-resources/script',
   async(c:Context<AppEnv>)=>{
-    if(!await eagleResourcePermission(c,'EGRV')){
-      return c.json({error:'Forbidden'},403);
-    }
+    const denied=eagleResourcePermission(c,'EGRV');
+    
+    if(denied)
+      return denied;
 
     try{
       const shape=await eagleScriptStorageShape(c);
@@ -7554,9 +7555,10 @@ app.get(
 app.put(
   '/api/admin/eagle-resources/script',
   async(c:Context<AppEnv>)=>{
-    if(!await eagleResourcePermission(c,'EGRE')){
-      return c.json({error:'Forbidden'},403);
-    }
+    const denied=eagleResourcePermission(c,'EGRE');
+    
+    if(denied)
+      return denied;
 
     try{
       const body=await c.req.json<any>();
