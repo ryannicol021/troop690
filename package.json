@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@hono/zod-validator": "^0.4.3",
+    "docx": "9.16.1",
     "hono": "^4.9.4",
     "pdf-lib": "^1.17.1",
     "react": "^19.1.1",
