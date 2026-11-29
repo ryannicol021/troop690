@@ -19,6 +19,7 @@ import {
   PageBreak,
   Paragraph,
   Packer,
+  ShadingType,
   TextRun
 } from 'docx';
 
@@ -4991,6 +4992,34 @@ type EagleScriptBlock={
   html:string;
 };
 
+const EAGLE_SCRIPT_SPEAKER_COLORS=[
+  {name:'Red',dark:'#EA9999',light:'#FFEAEA'},
+  {name:'Yellow',dark:'#FFE599',light:'#FDFFEA'},
+  {name:'Green',dark:'#B6D7A8',light:'#E8FFE6'},
+  {name:'Blue',dark:'#A4C2F4',light:'#E1F0FF'},
+  {name:'Purple',dark:'#B4A7D6',light:'#FAE5FF'},
+  {name:'Pink',dark:'#EAD1DC',light:'#FFE3F1'},
+  {name:'Gray',dark:'#D0E0E3',light:'#FFFFFF'}
+] as const;
+
+function eagleScriptSpeakerPalette(color:string){
+  const legacyColors:Record<string,string>={
+    '#003F87':'#A4C2F4',
+    '#CE1126':'#EA9999',
+    '#1A1A1A':'#D0E0E3',
+    '#515354':'#D0E0E3'
+  };
+
+  const normalized=(
+    legacyColors[color.toUpperCase()]||
+    color
+  ).toUpperCase();
+
+  return EAGLE_SCRIPT_SPEAKER_COLORS.find(
+    item=>item.dark===normalized
+  )||EAGLE_SCRIPT_SPEAKER_COLORS[3];
+}
+
 type EagleScriptDocument={
   version:1;
   title:string;
@@ -5251,10 +5280,10 @@ function eagleScriptBuildDocx(
         variables
       ).trim();
 
-      const color=
-        /^#[0-9a-f]{6}$/i.test(block.color)?
-          block.color.slice(1).toUpperCase():
-          '003F87';
+      const speakerPalette=
+        eagleScriptSpeakerPalette(block.color);
+
+      const color=speakerPalette.dark.slice(1);
 
       if(speaker){
         children.push(
@@ -5270,7 +5299,11 @@ function eagleScriptBuildDocx(
                 font:'Times New Roman',
                 size:28,
                 bold:true,
-                color
+                color:'000000',
+                shading:{
+                  type:ShadingType.CLEAR,
+                  fill:color
+                }
               })
             ]
           })
@@ -5323,12 +5356,12 @@ function eagleScriptBuildDocx(
     ];
 
     if(block.type==='speaker'){
-      const color=
-        /^#[0-9a-f]{6}$/i.test(block.color)?
-          block.color:
-          '#003F87';
+      const speakerPalette=
+        eagleScriptSpeakerPalette(block.color);
 
-      styles.push(`color:${color}`);
+      styles.push(
+        `background-color:${speakerPalette.light}`
+      );
     }
 
     if(block.type==='note')
@@ -5541,7 +5574,7 @@ function EagleScriptPanel({
         type==='speaker'?
           'Speaker Name':
           '',
-      color:'#003F87',
+      color:'#D0E0E3',
       optional:false,
       html:'<p></p>'
     };
@@ -6154,43 +6187,71 @@ function EagleScriptPanel({
           }
 
           {block.type==='speaker'&&
-            <div className="eagle-script-speaker">
-              {editing?
-                <>
-                  <label>
-                    Speaker
-                    <input
-                      value={block.speaker}
-                      onChange={e=>
-                        updateBlock(block.id,{
-                          speaker:e.target.value
-                        })
-                      }
-                    />
-                  </label>
+            (() => {
+              const speakerPalette=
+                eagleScriptSpeakerPalette(block.color);
 
-                  <label>
-                    Speaker Color
-                    <select
-                      value={block.color}
-                      onChange={e=>
-                        updateBlock(block.id,{
-                          color:e.target.value
-                        })
-                      }
+              return (
+                <div className="eagle-script-speaker">
+                  {editing?
+                    <div className="eagle-script-speaker-editor">
+                      <label>
+                        Speaker
+                        <input
+                          value={block.speaker}
+                          style={{
+                            backgroundColor:speakerPalette.dark
+                          }}
+                          onChange={e=>
+                            updateBlock(block.id,{
+                              speaker:e.target.value
+                            })
+                          }
+                        />
+                      </label>
+
+                      <div
+                        className="eagle-script-color-swatches"
+                        role="group"
+                        aria-label="Speaker color"
+                      >
+                        {EAGLE_SCRIPT_SPEAKER_COLORS.map(color=>
+                          <button
+                            key={color.name}
+                            type="button"
+                            className="eagle-script-color-swatch"
+                            title={color.name}
+                            aria-label={color.name}
+                            aria-pressed={
+                              speakerPalette.name===color.name
+                            }
+                            style={{
+                              backgroundColor:color.dark
+                            }}
+                            onClick={()=>
+                              updateBlock(block.id,{
+                                color:color.dark
+                              })
+                            }
+                          >
+                            {speakerPalette.name===color.name&&
+                              <span aria-hidden="true">✓</span>
+                            }
+                          </button>
+                        )}
+                      </div>
+                    </div>:
+                    <strong
+                      style={{
+                        backgroundColor:speakerPalette.dark
+                      }}
                     >
-                      <option value="#003F87">Navy</option>
-                      <option value="#CE1126">Red</option>
-                      <option value="#1A1A1A">Black</option>
-                      <option value="#515354">Gray</option>
-                    </select>
-                  </label>
-                </>:
-                <strong style={{color:block.color}}>
-                  {block.speaker}
-                </strong>
-              }
-            </div>
+                      {block.speaker}
+                    </strong>
+                  }
+                </div>
+              );
+            })()
           }
 
           {block.type==='section'&&
@@ -6261,6 +6322,14 @@ function EagleScriptPanel({
                 }
               }}
               className="eagle-script-editable"
+              style={
+                block.type==='speaker'?
+                  {
+                    backgroundColor:
+                      eagleScriptSpeakerPalette(block.color).light
+                  }:
+                  undefined
+              }
               contentEditable
               suppressContentEditableWarning
               role="textbox"
