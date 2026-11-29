@@ -5026,65 +5026,57 @@ type EagleScriptDocument={
   blocks:EagleScriptBlock[];
 };
 
-type EagleScriptExportVariables={
-  firstName:string;
-  lastName:string;
-  date:string;
-  troopNumber:string;
+type EagleScriptExportVariables=Record<string,string>;
+
+type EagleScriptVariableField={
+  key:string;
+  label:string;
 };
 
+function eagleScriptVariableKey(label:string){
+  return label.trim().toLowerCase();
+}
+
+function eagleScriptDecodeVariable(value:string|null){
+  try{
+    const label=decodeURIComponent(String(value||'')).trim();
+
+    return label.length<=100?label:'';
+  }catch{
+    return '';
+  }
+}
+
 function eagleScriptVariableFields(
-  title:string,
   blocks:EagleScriptBlock[]
-):Array<'firstName'|'lastName'|'date'|'troopNumber'>{
-  const source=[
-    title,
-    ...blocks.flatMap(block=>[
-      block.speaker,
-      block.title,
-      block.html
-    ])
-  ].join('\n');
+):EagleScriptVariableField[]{
+  const fields:EagleScriptVariableField[]=[];
+  const seen=new Set<string>();
 
-  const keys=Array.from(
-    source.matchAll(/\{\{\s*([^}]+?)\s*\}\}/g),
-    match=>match[1].trim()
-  );
+  for(const block of blocks){
+    const parsed=new DOMParser().parseFromString(
+      eagleScriptSanitizeHtml(block.html),
+      'text/html'
+    );
 
-  const fields:Array<
-    'firstName'|'lastName'|'date'|'troopNumber'
-  >=[];
+    parsed.querySelectorAll(
+      'span[data-eagle-variable]'
+    ).forEach(element=>{
+      const label=eagleScriptDecodeVariable(
+        element.getAttribute('data-eagle-variable')
+      );
 
-  const add=(field:
-    'firstName'|'lastName'|'date'|'troopNumber'
-  )=>{
-    if(!fields.includes(field))
-      fields.push(field);
-  };
+      if(!label)
+        return;
 
-  for(const key of keys){
-    switch(key){
-      case 'scout.firstName':
-        add('firstName');
-        break;
+      const key=eagleScriptVariableKey(label);
 
-      case 'scout.lastName':
-        add('lastName');
-        break;
+      if(seen.has(key))
+        return;
 
-      case 'scout.fullName':
-        add('firstName');
-        add('lastName');
-        break;
-
-      case 'date':
-        add('date');
-        break;
-
-      case 'troop.number':
-        add('troopNumber');
-        break;
-    }
+      seen.add(key);
+      fields.push({key,label});
+    });
   }
 
   return fields;
@@ -5133,6 +5125,24 @@ function eagleScriptSanitizeHtml(value:string):string{
 
       if(allowed.has(name)){
         const safe=document.createElement(name);
+
+        if(name==='span'){
+          const label=eagleScriptDecodeVariable(
+            element.getAttribute('data-eagle-variable')
+          );
+
+          if(label){
+            safe.setAttribute(
+              'data-eagle-variable',
+              encodeURIComponent(label)
+            );
+
+            safe.textContent=label;
+            target.appendChild(safe);
+            continue;
+          }
+        }
+
         target.appendChild(safe);
         copy(element,safe);
       }else{
@@ -5160,48 +5170,7 @@ function eagleScriptResolveVariables(
   text:string,
   variables:EagleScriptExportVariables
 ){
-  const firstName=variables.firstName.trim();
-  const lastName=variables.lastName.trim();
-
-  const match=/^(\d{4})-(\d{2})-(\d{2})$/
-    .exec(variables.date);
-
-  const dateLabel=match?
-    new Date(
-      Number(match[1]),
-      Number(match[2])-1,
-      Number(match[3])
-    ).toLocaleDateString('en-US',{
-      month:'long',
-      day:'numeric',
-      year:'numeric'
-    }):
-    variables.date;
-
-  const values:Record<string,string>={
-    'scout.firstName':firstName,
-    'scout.lastName':lastName,
-    'scout.fullName':
-      [firstName,lastName]
-        .filter(Boolean)
-        .join(' '),
-    date:dateLabel,
-    'troop.number':variables.troopNumber.trim()
-  };
-
-  return String(text||'').replace(
-    /\{\{\s*([^}]+?)\s*\}\}/g,
-    (token,key)=>{
-      const cleanKey=key.trim();
-
-      return Object.prototype.hasOwnProperty.call(
-        values,
-        cleanKey
-      )?
-        values[cleanKey]:
-        token;
-    }
-  );
+  return String(text||'');
 }
 
 function eagleScriptResolveHtml(
@@ -5215,23 +5184,23 @@ function eagleScriptResolveHtml(
     'text/html'
   );
 
-  const walker=parsed.createTreeWalker(
-    parsed.body,
-    NodeFilter.SHOW_TEXT
-  );
-
-  const textNodes:Text[]=[];
-
-  while(walker.nextNode()){
-    textNodes.push(walker.currentNode as Text);
-  }
-
-  for(const node of textNodes){
-    node.data=eagleScriptResolveVariables(
-      node.data,
-      variables
+  parsed.querySelectorAll(
+    'span[data-eagle-variable]'
+  ).forEach(element=>{
+    const label=eagleScriptDecodeVariable(
+      element.getAttribute('data-eagle-variable')
     );
-  }
+
+    if(!label)
+      return;
+
+    const key=eagleScriptVariableKey(label);
+    const value=variables[key]??'';
+
+    element.replaceWith(
+      document.createTextNode(value)
+    );
+  });
 
   return parsed.body.innerHTML;
 }
@@ -5446,17 +5415,52 @@ function EagleScriptPanel({
     setSelectedOptionalSectionIds
   ]=useState<string[]>([]);
   
-  const [exportVariables,setExportVariables]=
-    useState<EagleScriptExportVariables>(()=>({
-      firstName:'',
-      lastName:'',
-      date:eagleScriptTodayISO(),
-      troopNumber:'690'
-    }));
+const [exportVariables,setExportVariables]=
+  useState<EagleScriptExportVariables>({});
+
+const [newVariableName,setNewVariableName]=
+  useState('');
+
+const variableSelection=useRef<Range|null>(null);
 
   const editors=useRef<
     Record<string,HTMLDivElement|null>
   >({});
+
+  const editorHtml=(editor:HTMLDivElement|null)=>{
+  if(!editor)
+    return '';
+
+  const clone=editor.cloneNode(true) as HTMLDivElement;
+
+  clone.querySelectorAll(
+    'span[data-eagle-variable]'
+  ).forEach(element=>{
+    const label=eagleScriptDecodeVariable(
+      element.getAttribute('data-eagle-variable')
+    );
+
+    if(label)
+      element.textContent=label;
+
+    element.removeAttribute('data-remove');
+  });
+
+  return clone.innerHTML;
+};
+
+const rememberVariableSelection=(editor:HTMLDivElement)=>{
+  const selection=window.getSelection();
+
+  if(
+    selection&&
+    selection.rangeCount>0&&
+    editor.contains(selection.getRangeAt(0).commonAncestorContainer)
+  ){
+    variableSelection.current=
+      selection.getRangeAt(0).cloneRange();
+  }
+};
 
   const importInput=useRef<HTMLInputElement|null>(null);
 
@@ -5516,7 +5520,7 @@ function EagleScriptPanel({
     blocks:script.blocks.map(block=>({
       ...block,
       html:
-        editors.current[block.id]?.innerHTML??
+        editorHtml(editors.current[block.id])||
         block.html
     }))
   });
@@ -5527,7 +5531,7 @@ function EagleScriptPanel({
   )=>{
     const value=
       html??
-      editors.current[id]?.innerHTML??
+      editorHtml(editors.current[id])??
       '';
 
     setScript(current=>({
@@ -5650,18 +5654,56 @@ function EagleScriptPanel({
     markDirty();
   };
 
-  const insertVariable=(value:string)=>{
-    const editor=editors.current[activeBlockId];
+const insertVariable=(rawLabel:string)=>{
+  const editor=editors.current[activeBlockId];
+  const label=rawLabel.trim();
 
-    if(!editor)
-      return;
+  if(!editor||!label)
+    return;
 
-    editor.focus();
-    document.execCommand('insertText',false,value);
+  if(label.length>100){
+    setError('Variable names cannot exceed 100 characters.');
+    return;
+  }
 
-    syncBlock(activeBlockId,editor.innerHTML);
-    markDirty();
-  };
+  const chip=document.createElement('span');
+
+  chip.setAttribute(
+    'data-eagle-variable',
+    encodeURIComponent(label)
+  );
+
+  chip.textContent=label;
+
+  editor.focus();
+
+  let range=variableSelection.current;
+
+  if(
+    !range||
+    !editor.contains(range.commonAncestorContainer)
+  ){
+    range=document.createRange();
+    range.selectNodeContents(editor);
+    range.collapse(false);
+  }
+
+  range.deleteContents();
+  range.insertNode(chip);
+  range.setStartAfter(chip);
+  range.collapse(true);
+
+  const selection=window.getSelection();
+
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+
+  variableSelection.current=range.cloneRange();
+
+  syncBlock(activeBlockId);
+  markDirty();
+  setNewVariableName('');
+};
 
   const saveScript=async()=>{
     if(!editing)
@@ -5898,10 +5940,9 @@ function EagleScriptPanel({
     selectedOptionalSectionIds.includes(block.id)
   );
 
-  const variableFields=eagleScriptVariableFields(
-    script.title,
-    includedBlocks
-  );
+const variableFields=eagleScriptVariableFields(
+  includedBlocks
+);
   
   if(loading)
     return <div className="muted">Loading script…</div>;
@@ -5964,20 +6005,15 @@ function EagleScriptPanel({
         </div>
 
         {variableFields.map(field=>
-          <label key={field}>
-            {{
-              firstName:'Scout First Name',
-              lastName:'Scout Last Name',
-              date:'Date',
-              troopNumber:'Troop Number'
-            }[field]}
+          <label key={field.key}>
+            {field.label}
             <input
-              type={field==='date'?'date':'text'}
-              value={exportVariables[field]}
+              type="text"
+              value={exportVariables[field.key]||''}
               onChange={e=>
                 setExportVariables(current=>({
                   ...current,
-                  [field]:e.target.value
+                  [field.key]:e.target.value
                 }))
               }
             />
@@ -6073,22 +6109,25 @@ function EagleScriptPanel({
 
         {showVariables&&
           <div className="eagle-script-variables">
-            {[
-              '{{scout.firstName}}',
-              '{{scout.lastName}}',
-              '{{scout.fullName}}',
-              '{{date}}',
-              '{{troop.number}}'
-            ].map(variable=>
-              <button
-                key={variable}
-                type="button"
-                onMouseDown={e=>e.preventDefault()}
-                onClick={()=>insertVariable(variable)}
-              >
-                {variable}
-              </button>
-            )}
+            <label>
+              Variable Name
+              <input
+                type="text"
+                value={newVariableName}
+                maxLength={100}
+                placeholder="e.g. Scout's First Name"
+                onChange={e=>setNewVariableName(e.target.value)}
+              />
+            </label>
+        
+            <button
+              type="button"
+              onMouseDown={e=>e.preventDefault()}
+              disabled={!newVariableName.trim()}
+              onClick={()=>insertVariable(newVariableName)}
+            >
+              Add Variable
+            </button>
           </div>
         }
 
@@ -6338,8 +6377,38 @@ function EagleScriptPanel({
                   'Script note':
                   'Script text'
               }
-              onFocus={()=>setActiveBlockId(block.id)}
-              onInput={markDirty}
+onFocus={e=>{
+  setActiveBlockId(block.id);
+  rememberVariableSelection(e.currentTarget);
+}}
+onMouseUp={e=>
+  rememberVariableSelection(e.currentTarget)
+}
+onKeyUp={e=>
+  rememberVariableSelection(e.currentTarget)
+}
+onInput={()=>{
+  syncBlock(block.id);
+  markDirty();
+}}
+onClick={e=>{
+  const chip=(e.target as HTMLElement).closest(
+    'span[data-eagle-variable]'
+  ) as HTMLElement|null;
+
+  if(!chip||!e.currentTarget.contains(chip))
+    return;
+
+  if(chip.dataset.remove==='true'){
+    chip.remove();
+  }else{
+    chip.dataset.remove='true';
+    chip.textContent='Remove';
+  }
+
+  syncBlock(block.id);
+  markDirty();
+}}
               onPaste={e=>{
                 e.preventDefault();
               
