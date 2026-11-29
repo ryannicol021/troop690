@@ -6309,7 +6309,6 @@ function EagleScriptPanel({
               }}
             />
           )}
-          }
         </section>;
       })}
     </div>
