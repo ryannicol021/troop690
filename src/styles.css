@@ -4974,6 +4974,25 @@ footer a:hover{
   background:#fff
 }
 
+.eagle-script-editable [data-eagle-variable]{
+  display:inline;
+  padding:1px 4px;
+  margin:0 1px;
+  border:1px solid var(--navy);
+  border-radius:3px;
+  background:#f0f4f8;
+  color:var(--navy);
+  font-weight:600;
+  white-space:nowrap;
+  cursor:pointer;
+}
+
+.eagle-script-editable [data-eagle-variable][data-remove="true"]{
+  border-color:var(--red);
+  background:#fff;
+  color:var(--red);
+}
+
 @media(max-width:600px){
   .eagle-script-speaker{
     grid-template-columns:1fr
