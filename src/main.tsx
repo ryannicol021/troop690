@@ -6098,13 +6098,6 @@ function EagleScriptPanel({
   {editing&&
     <div className="eagle-script-blocks">
       {script.blocks.map((block,index)=>{
-        if(
-          block.type==='optional'&&
-          !block.enabled&&
-          !editing
-        ){
-          return null;
-        }
 
         if(block.type==='pageBreak'){
           return <div
