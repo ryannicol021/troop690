@@ -4983,7 +4983,7 @@ function EagleDignitariesPanel({
 
 type EagleScriptBlock={
   id:string;
-  type:'speaker'|'paragraph'|'note'|'section'|'pageBreak';
+  type:'speaker'|'note'|'section'|'pageBreak';
   title:string;
   speaker:string;
   color:string;
@@ -5794,7 +5794,6 @@ function EagleScriptPanel({
 
       const allowedTypes=[
         'speaker',
-        'paragraph',
         'note',
         'section',
         'pageBreak'
@@ -5811,11 +5810,13 @@ function EagleScriptPanel({
           const legacyOptional=oldType==='optional';
 
           const type=
+            legacyOptional?
+              'section':
+            oldType==='paragraph'?
+              'speaker':
             allowedTypes.includes(oldType)?
               oldType:
-              legacyOptional?
-                'section':
-                'paragraph';
+              'speaker';
 
           return {
             id:crypto.randomUUID(),
@@ -6062,13 +6063,6 @@ function EagleScriptPanel({
             onClick={()=>addBlock('speaker')}
           >
             Speaker
-          </button>
-
-          <button
-            type="button"
-            onClick={()=>addBlock('paragraph')}
-          >
-            Paragraph
           </button>
 
           <button
