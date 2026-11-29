@@ -5777,21 +5777,13 @@ const insertVariable=(rawLabel:string)=>{
     };
 
     const requiredFields=eagleScriptVariableFields(
-      includedScript.title,
       includedScript.blocks
     );
-
-    const fieldLabels:Record<string,string>={
-      firstName:'Scout First Name',
-      lastName:'Scout Last Name',
-      date:'Date',
-      troopNumber:'Troop Number'
-    };
-
+    
     for(const field of requiredFields){
-      if(!exportVariables[field].trim()){
+      if(!exportVariables[field.key]?.trim()){
         setError(
-          `Enter ${fieldLabels[field]} for this export.`
+          `Enter ${field.label} for this export.`
         );
         return;
       }
