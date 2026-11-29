@@ -5688,12 +5688,16 @@ const insertVariable=(rawLabel:string)=>{
     range.collapse(false);
   }
 
+  const selection=window.getSelection();
+
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+
   range.deleteContents();
   range.insertNode(chip);
+
   range.setStartAfter(chip);
   range.collapse(true);
-
-  const selection=window.getSelection();
 
   selection?.removeAllRanges();
   selection?.addRange(range);
@@ -6099,29 +6103,27 @@ const variableFields=eagleScriptVariableFields(
           </button>
         </div>
 
-        {showVariables&&
-          <div className="eagle-script-variables">
-            <label>
-              Variable Name
-              <input
-                type="text"
-                value={newVariableName}
-                maxLength={100}
-                placeholder="e.g. Scout's First Name"
-                onChange={e=>setNewVariableName(e.target.value)}
-              />
-            </label>
-        
-            <button
-              type="button"
-              onMouseDown={e=>e.preventDefault()}
-              disabled={!newVariableName.trim()}
-              onClick={()=>insertVariable(newVariableName)}
-            >
-              Add Variable
-            </button>
-          </div>
-        }
+{showVariables&&
+  <div className="eagle-script-variables">
+    <input
+      type="text"
+      value={newVariableName}
+      maxLength={100}
+      placeholder="Variable Name"
+      aria-label="Variable Name"
+      onChange={e=>setNewVariableName(e.target.value)}
+    />
+
+    <button
+      type="button"
+      onMouseDown={e=>e.preventDefault()}
+      disabled={!newVariableName.trim()}
+      onClick={()=>insertVariable(newVariableName)}
+    >
+      Add Variable
+    </button>
+  </div>
+}
 
         <div className="eagle-script-add-block">
           <span>Add section:</span>
@@ -6373,6 +6375,9 @@ onFocus={e=>{
   setActiveBlockId(block.id);
   rememberVariableSelection(e.currentTarget);
 }}
+onBlur={e=>
+  rememberVariableSelection(e.currentTarget)
+}
 onMouseUp={e=>
   rememberVariableSelection(e.currentTarget)
 }
