@@ -5203,6 +5203,22 @@ function eagleScriptResolveHtml(
     );
   });
 
+const walker=document.createTreeWalker(
+  parsed.body,
+  NodeFilter.SHOW_TEXT
+);
+
+const textNodes:Text[]=[];
+
+while(walker.nextNode()){
+  textNodes.push(walker.currentNode as Text);
+}
+
+textNodes.forEach(node=>{
+  node.textContent=
+    (node.textContent||'').replace(/\u200B/g,'');
+});
+  
   return parsed.body.innerHTML;
 }
 
@@ -5712,6 +5728,9 @@ const insertVariable=(rawLabel:string)=>{
   chip.setAttribute('contenteditable','false');
   chip.textContent=label;
 
+  const beforeText=document.createTextNode('\u200B');
+  const afterText=document.createTextNode('\u200B');
+
   let range=variableSelection.current;
 
   if(
@@ -5731,12 +5750,16 @@ const insertVariable=(rawLabel:string)=>{
   selection?.addRange(range);
 
   range.deleteContents();
-  range.insertNode(chip);
 
-  const trailingText=document.createTextNode('');
-  chip.after(trailingText);
+  const fragment=document.createDocumentFragment();
 
-  range.setStart(trailingText,0);
+  fragment.appendChild(beforeText);
+  fragment.appendChild(chip);
+  fragment.appendChild(afterText);
+
+  range.insertNode(fragment);
+
+  range.setStart(afterText,1);
   range.collapse(true);
 
   selection?.removeAllRanges();
