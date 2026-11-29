@@ -7403,9 +7403,28 @@ function eagleScriptCleanHtml(value:unknown):string{
       if(!allowed.has(lower))
         return '';
 
-      return tag.startsWith('</')?
-        `</${lower}>`:
-        `<${lower}>`;
+      if(tag.startsWith('</'))
+        return `</${lower}>`;
+
+      if(lower==='span'){
+        const match=
+          /\bdata-eagle-variable=(["'])([^"']{1,500})\1/i.exec(tag);
+
+        if(match){
+          try{
+            const label=decodeURIComponent(match[2]).trim();
+
+            if(label&&label.length<=100){
+              return (
+                `<span data-eagle-variable="`+
+                `${encodeURIComponent(label)}">`
+              );
+            }
+          }catch{}
+        }
+      }
+
+      return `<${lower}>`;
     }
   );
 
