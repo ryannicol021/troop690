@@ -4969,9 +4969,29 @@ footer a:hover{
 }
 
 .eagle-script-variables{
-  padding:10px;
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:10px;
+  padding:12px;
   border:1px solid var(--border);
-  background:#fff
+  background:#fff;
+}
+
+.eagle-script-variables input{
+  flex:1 1 220px;
+  min-width:0;
+  min-height:36px;
+  padding:6px 9px;
+  border:1px solid #bdbdbd;
+  border-radius:3px;
+  background:#fff;
+}
+
+.eagle-script-variables button{
+  min-height:32px;
+  padding:4px 12px;
+  white-space:nowrap;
 }
 
 .eagle-script-editable [data-eagle-variable]{
