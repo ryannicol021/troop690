@@ -5308,6 +5308,10 @@ function eagleScriptBuildDocx(
       );
     }
 
+    if(block.type==='section'){
+      continue;
+    }
+    
     const resolvedHtml=eagleScriptResolveHtml(
       block.html,
       variables
@@ -6242,7 +6246,8 @@ function EagleScriptPanel({
             <strong>{block.title}</strong>
           }
 
-          {editing?
+          {(block.type==='speaker'||block.type==='note')&&
+          (editing?
             <div
               ref={element=>{
                 editors.current[block.id]=element;
@@ -6303,6 +6308,7 @@ function EagleScriptPanel({
                 __html:block.html
               }}
             />
+          )}
           }
         </section>;
       })}
