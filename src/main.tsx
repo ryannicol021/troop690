@@ -5137,6 +5137,7 @@ function eagleScriptSanitizeHtml(value:string):string{
               encodeURIComponent(label)
             );
 
+            safe.setAttribute('contenteditable','false');
             safe.textContent=label;
             target.appendChild(safe);
             continue;
@@ -5674,6 +5675,7 @@ const insertVariable=(rawLabel:string)=>{
   );
 
   chip.textContent=label;
+  chip.setAttribute('contenteditable','false');
 
   editor.focus();
 
