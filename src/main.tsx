@@ -6433,9 +6433,6 @@ onClick={e=>{
               
                 markDirty();
               }}
-              onBlur={()=>
-                syncBlock(block.id)
-              }
             />:
             <div
               className="eagle-script-rendered"
