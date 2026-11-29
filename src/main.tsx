@@ -5424,6 +5424,41 @@ const [newVariableName,setNewVariableName]=
 
 const variableSelection=useRef<Range|null>(null);
 
+useEffect(()=>{
+  const trackSelection=()=>{
+    const editor=editors.current[activeBlockId];
+
+    if(!editor)
+      return;
+
+    const selection=window.getSelection();
+
+    if(
+      selection&&
+      selection.rangeCount>0&&
+      selection.anchorNode&&
+      selection.focusNode&&
+      editor.contains(selection.anchorNode)&&
+      editor.contains(selection.focusNode)
+    ){
+      variableSelection.current=
+        selection.getRangeAt(0).cloneRange();
+    }
+  };
+
+  document.addEventListener(
+    'selectionchange',
+    trackSelection
+  );
+
+  return ()=>{
+    document.removeEventListener(
+      'selectionchange',
+      trackSelection
+    );
+  };
+},[activeBlockId]);
+  
   const editors=useRef<
     Record<string,HTMLDivElement|null>
   >({});
@@ -5674,10 +5709,8 @@ const insertVariable=(rawLabel:string)=>{
     encodeURIComponent(label)
   );
 
-  chip.textContent=label;
   chip.setAttribute('contenteditable','false');
-
-  editor.focus();
+  chip.textContent=label;
 
   let range=variableSelection.current;
 
@@ -5690,6 +5723,8 @@ const insertVariable=(rawLabel:string)=>{
     range.collapse(false);
   }
 
+  editor.focus();
+
   const selection=window.getSelection();
 
   selection?.removeAllRanges();
@@ -5698,7 +5733,10 @@ const insertVariable=(rawLabel:string)=>{
   range.deleteContents();
   range.insertNode(chip);
 
-  range.setStartAfter(chip);
+  const trailingText=document.createTextNode('');
+  chip.after(trailingText);
+
+  range.setStart(trailingText,0);
   range.collapse(true);
 
   selection?.removeAllRanges();
@@ -6377,9 +6415,6 @@ onFocus={e=>{
   setActiveBlockId(block.id);
   rememberVariableSelection(e.currentTarget);
 }}
-onBlur={e=>
-  rememberVariableSelection(e.currentTarget)
-}
 onMouseUp={e=>
   rememberVariableSelection(e.currentTarget)
 }
