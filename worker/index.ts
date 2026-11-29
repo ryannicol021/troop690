@@ -7416,7 +7416,8 @@ function eagleScriptCleanHtml(value:unknown):string{
 
             if(label&&label.length<=100){
               return (
-                `<span data-eagle-variable="`+
+                `<span contenteditable="false" `+
+                `data-eagle-variable="`+
                 `${encodeURIComponent(label)}">`
               );
             }
