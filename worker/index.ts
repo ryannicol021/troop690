@@ -7420,7 +7420,6 @@ function eagleScriptNormalize(raw:any){
 
   const allowedTypes=[
     'speaker',
-    'paragraph',
     'note',
     'section',
     'pageBreak'
@@ -7433,11 +7432,13 @@ function eagleScriptNormalize(raw:any){
         const legacyOptional=oldType==='optional';
 
         const type=
+          legacyOptional?
+            'section':
+          oldType==='paragraph'?
+            'speaker':
           allowedTypes.includes(oldType)?
             oldType:
-            legacyOptional?
-              'section':
-              'paragraph';
+            'speaker';
 
         const color=
           /^#[0-9a-f]{6}$/i.test(String(b?.color||''))?
