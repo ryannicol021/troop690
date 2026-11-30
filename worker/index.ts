@@ -7373,6 +7373,363 @@ app.post(
   }
 );
 
+
+const EAGLE_SCRIPT_DOCX_CONTENT_TYPE=
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+const eagleScriptTemplateVariablesClean=(
+  value:unknown
+)=>{
+  if(!Array.isArray(value)||value.length>100){
+    throw new Error(
+      'Variables must be a list containing no more than 100 entries.'
+    );
+  }
+
+  const variables:{
+    variable:string;
+    description:string;
+  }[]=[];
+
+  const seen=new Set<string>();
+
+  for(const item of value){
+    const variable=String(item?.variable??'').trim();
+    const description=String(item?.description??'').trim();
+
+    if(!variable||variable.length>200){
+      throw new Error(
+        'Every variable must have a value between 1 and 200 characters.'
+      );
+    }
+
+    if(!description||description.length>200){
+      throw new Error(
+        'Every variable must have a description between 1 and 200 characters.'
+      );
+    }
+
+    if(seen.has(variable)){
+      throw new Error(
+        `The variable "${variable}" is configured more than once.`
+      );
+    }
+
+    seen.add(variable);
+    variables.push({variable,description});
+  }
+
+  return variables;
+};
+
+app.get(
+  '/api/eagle-resources/script-template',
+  async c=>{
+    const denied=eagleResourcePermission(c,'EGRV');
+
+    if(denied)
+      return denied;
+
+    try{
+      const record=await c.env.DB.prepare(`
+        SELECT
+          storage_key,
+          original_filename,
+          content_type,
+          variables_json,
+          updated_at
+        FROM eagle_resources_script_template
+        WHERE id=1
+      `).first<any>();
+
+      if(!record){
+        return json(
+          c,
+          {error:'Script template settings were not initialized. Apply migration 0018.'},
+          500
+        );
+      }
+
+      let variables:any[];
+
+      try{
+        variables=JSON.parse(
+          String(record.variables_json||'[]')
+        );
+      }catch{
+        return json(
+          c,
+          {error:'The saved script variables are not valid JSON.'},
+          500
+        );
+      }
+
+      return json(c,{
+        template:{
+          uploaded:Boolean(record.storage_key),
+          originalFilename:String(record.original_filename||''),
+          contentType:String(
+            record.content_type||
+            EAGLE_SCRIPT_DOCX_CONTENT_TYPE
+          ),
+          updatedAt:record.updated_at||null
+        },
+        variables
+      });
+    }catch(error:any){
+      return json(
+        c,
+        {error:error?.message||'Unable to load the script template.'},
+        500
+      );
+    }
+  }
+);
+
+app.get(
+  '/api/eagle-resources/script-template/download',
+  async c=>{
+    const denied=eagleResourcePermission(c,'EGRV');
+
+    if(denied)
+      return denied;
+
+    const record=await c.env.DB.prepare(`
+      SELECT
+        storage_key,
+        original_filename,
+        content_type
+      FROM eagle_resources_script_template
+      WHERE id=1
+    `).first<any>();
+
+    if(!record?.storage_key){
+      return json(
+        c,
+        {error:'No script template has been uploaded.'},
+        404
+      );
+    }
+
+    const object=await c.env.FILES.get(
+      String(record.storage_key)
+    );
+
+    if(!object){
+      return json(
+        c,
+        {error:'The uploaded script template could not be found in storage.'},
+        404
+      );
+    }
+
+    return new Response(
+      object.body,
+      {
+        headers:{
+          'Content-Type':
+            String(
+              record.content_type||
+              EAGLE_SCRIPT_DOCX_CONTENT_TYPE
+            ),
+          'Content-Disposition':
+            eagleResourceContentDisposition(
+              String(record.original_filename||'Script.docx')
+            ),
+          'Cache-Control':'private, no-store',
+          'X-Content-Type-Options':'nosniff'
+        }
+      }
+    );
+  }
+);
+
+app.put(
+  '/api/admin/eagle-resources/script-template',
+  async c=>{
+    const denied=eagleResourcePermission(c,'EGRE');
+
+    if(denied)
+      return denied;
+
+    let newStorageKey:string|null=null;
+
+    try{
+      const form=await c.req.formData();
+      const file=form.get('file');
+
+      if(!(file instanceof File)){
+        return json(
+          c,
+          {error:'Choose a DOCX file to upload.'},
+          400
+        );
+      }
+
+      if(!file.name.toLowerCase().endsWith('.docx')){
+        return json(
+          c,
+          {error:'The script template must be a .docx file.'},
+          400
+        );
+      }
+
+      if(file.size===0){
+        return json(
+          c,
+          {error:'The selected DOCX file is empty.'},
+          400
+        );
+      }
+
+      if(file.size>20*1024*1024){
+        return json(
+          c,
+          {error:'The DOCX file cannot exceed 20 MB.'},
+          400
+        );
+      }
+
+      const existing=await c.env.DB.prepare(`
+        SELECT storage_key
+        FROM eagle_resources_script_template
+        WHERE id=1
+      `).first<any>();
+
+      if(!existing){
+        return json(
+          c,
+          {error:'Script template settings were not initialized. Apply migration 0018.'},
+          500
+        );
+      }
+
+      const filename=eagleResourceSafeFilename(
+        file.name
+      );
+
+      newStorageKey=
+        `eagle-resources/script-template/`+
+        `${crypto.randomUUID()}-${filename}`;
+
+      await c.env.FILES.put(
+        newStorageKey,
+        file.stream(),
+        {
+          httpMetadata:{
+            contentType:EAGLE_SCRIPT_DOCX_CONTENT_TYPE
+          }
+        }
+      );
+
+      const user=c.get('user') as User;
+
+      try{
+        await c.env.DB.prepare(`
+          UPDATE eagle_resources_script_template
+          SET
+            storage_key=?,
+            original_filename=?,
+            content_type=?,
+            updated_by_account_id=?,
+            updated_at=CURRENT_TIMESTAMP
+          WHERE id=1
+        `).bind(
+          newStorageKey,
+          filename,
+          EAGLE_SCRIPT_DOCX_CONTENT_TYPE,
+          user.accountId
+        ).run();
+      }catch(error){
+        await eagleResourceDeleteOrQueue(
+          c,
+          newStorageKey
+        );
+
+        newStorageKey=null;
+        throw error;
+      }
+
+      await eagleResourceDeleteOrQueue(
+        c,
+        existing.storage_key?
+          String(existing.storage_key):
+          null
+      );
+
+      return json(c,{
+        ok:true,
+        originalFilename:filename
+      });
+    }catch(error:any){
+      if(newStorageKey){
+        await eagleResourceDeleteOrQueue(
+          c,
+          newStorageKey
+        );
+      }
+
+      return json(
+        c,
+        {error:error?.message||'Unable to upload the script template.'},
+        500
+      );
+    }
+  }
+);
+
+app.put(
+  '/api/admin/eagle-resources/script-template/variables',
+  async c=>{
+    const denied=eagleResourcePermission(c,'EGRE');
+
+    if(denied)
+      return denied;
+
+    try{
+      const body=await c.req.json<any>();
+
+      const variables=
+        eagleScriptTemplateVariablesClean(
+          body?.variables
+        );
+
+      const user=c.get('user') as User;
+
+      const result=await c.env.DB.prepare(`
+        UPDATE eagle_resources_script_template
+        SET
+          variables_json=?,
+          updated_by_account_id=?,
+          updated_at=CURRENT_TIMESTAMP
+        WHERE id=1
+      `).bind(
+        JSON.stringify(variables),
+        user.accountId
+      ).run();
+
+      if(!result.success||!result.meta.changes){
+        return json(
+          c,
+          {error:'Script template settings were not initialized. Apply migration 0018.'},
+          500
+        );
+      }
+
+      return json(c,{
+        ok:true,
+        variables
+      });
+    }catch(error:any){
+      return json(
+        c,
+        {error:error?.message||'Unable to save script variables.'},
+        400
+      );
+    }
+  }
+);
+
 function eagleScriptDefault(){
   return {
     version:1,
