@@ -25,6 +25,13 @@ import {
 
 import {htmlToContent} from 'docx/html';
 
+import {
+  strFromU8,
+  strToU8,
+  unzipSync,
+  zipSync
+} from 'fflate';
+
 const nav=[['/','Home','public'],['/eagles','Eagle Scouts','public'],['/calendar','Calendar','CAL'],['/photos','Photos','PHV'],['/leadership','Leadership','public'],['/advancement','Advancement','public'],['/uniform','Scout Uniform','public']];
 const adminNav=[['/email','Email','EML'],['/member-info','Member Info','MIV'],['/administration','Administration','__ADMIN_ROLE__']];
 
@@ -5403,6 +5410,232 @@ function eagleScriptBuildDocx(
   });
 }
 
+
+type EagleScriptTemplateVariable={
+  variable:string;
+  description:string;
+};
+
+type EagleScriptTemplateScan={
+  ordered:EagleScriptTemplateVariable[];
+  missing:string[];
+};
+
+function eagleScriptScanDocx(
+  bytes:Uint8Array,
+  variables:EagleScriptTemplateVariable[]
+):EagleScriptTemplateScan{
+  const files=unzipSync(bytes);
+
+  const storyFiles=Object.keys(files)
+    .filter(name=>
+      /^word\/(document|header\d+|footer\d+|footnotes|endnotes)\.xml$/i.test(name)
+    )
+    .sort((a,b)=>{
+      if(a==='word/document.xml')return -1;
+      if(b==='word/document.xml')return 1;
+      return a.localeCompare(b);
+    });
+
+  const firstSeen=new Map<string,number>();
+  let position=0;
+
+  for(const filename of storyFiles){
+    const xml=strFromU8(files[filename]);
+    const parsed=new DOMParser().parseFromString(
+      xml,
+      'application/xml'
+    );
+
+    if(
+      parsed.getElementsByTagName('parsererror').length
+    ){
+      throw new Error(
+        `Unable to read ${filename} in the DOCX file.`
+      );
+    }
+
+    const paragraphs=Array.from(
+      parsed.getElementsByTagNameNS(
+        'http://schemas.openxmlformats.org/wordprocessingml/2006/main',
+        'p'
+      )
+    );
+
+    for(const paragraph of paragraphs){
+      const nodes=Array.from(
+        paragraph.getElementsByTagNameNS(
+          'http://schemas.openxmlformats.org/wordprocessingml/2006/main',
+          't'
+        )
+      );
+
+      const text=nodes
+        .map(node=>node.textContent||'')
+        .join('');
+
+      for(const item of variables){
+        if(!item.variable)
+          continue;
+
+        let index=text.indexOf(item.variable);
+
+        while(index!==-1){
+          if(!firstSeen.has(item.variable)){
+            firstSeen.set(
+              item.variable,
+              position+index
+            );
+          }
+
+          index=text.indexOf(
+            item.variable,
+            index+item.variable.length
+          );
+        }
+      }
+
+      position+=text.length+1;
+    }
+  }
+
+  const ordered=variables
+    .filter(item=>firstSeen.has(item.variable))
+    .sort((a,b)=>
+      (firstSeen.get(a.variable)??0)-
+      (firstSeen.get(b.variable)??0)
+    );
+
+  const missing=variables
+    .filter(item=>
+      !firstSeen.has(item.variable)
+    )
+    .map(item=>item.variable);
+
+  return {ordered,missing};
+}
+
+function eagleScriptReplaceDocx(
+  bytes:Uint8Array,
+  variables:EagleScriptTemplateVariable[],
+  values:Record<string,string>
+):Uint8Array{
+  const files=unzipSync(bytes);
+
+  const storyFiles=Object.keys(files)
+    .filter(name=>
+      /^word\/(document|header\d+|footer\d+|footnotes|endnotes)\.xml$/i.test(name)
+    );
+
+  const sortedVariables=[...variables]
+    .filter(item=>item.variable)
+    .sort((a,b)=>
+      b.variable.length-a.variable.length
+    );
+
+  const wordNamespace=
+    'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+
+  const xmlNamespace=
+    'http://www.w3.org/XML/1998/namespace';
+
+  for(const filename of storyFiles){
+    const parsed=new DOMParser().parseFromString(
+      strFromU8(files[filename]),
+      'application/xml'
+    );
+
+    if(
+      parsed.getElementsByTagName('parsererror').length
+    ){
+      throw new Error(
+        `Unable to process ${filename} in the DOCX file.`
+      );
+    }
+
+    const paragraphs=Array.from(
+      parsed.getElementsByTagNameNS(
+        wordNamespace,
+        'p'
+      )
+    );
+
+    for(const paragraph of paragraphs){
+      const nodes=Array.from(
+        paragraph.getElementsByTagNameNS(
+          wordNamespace,
+          't'
+        )
+      );
+
+      if(!nodes.length)
+        continue;
+
+      const nodeIndexes:number[]=[];
+      let text='';
+
+      nodes.forEach((node,nodeIndex)=>{
+        const content=node.textContent||'';
+
+        text+=content;
+
+        for(let i=0;i<content.length;i++){
+          nodeIndexes.push(nodeIndex);
+        }
+      });
+
+      if(!text)
+        continue;
+
+      const output=nodes.map(()=>'');
+      let position=0;
+
+      while(position<text.length){
+        const match=sortedVariables.find(item=>
+          text.startsWith(
+            item.variable,
+            position
+          )
+        );
+
+        const nodeIndex=nodeIndexes[position];
+
+        if(match){
+          output[nodeIndex]+=
+            values[match.variable]??'';
+
+          position+=match.variable.length;
+        }else{
+          output[nodeIndex]+=
+            text[position];
+
+          position++;
+        }
+      }
+
+      nodes.forEach((node,index)=>{
+        node.textContent=output[index];
+
+        if(
+          /^\s|\s$| {2,}/.test(output[index])
+        ){
+          node.setAttributeNS(
+            xmlNamespace,
+            'xml:space',
+            'preserve'
+          );
+        }
+      });
+    }
+
+    files[filename]=strToU8(
+      new XMLSerializer().serializeToString(parsed)
+    );
+  }
+
+  return zipSync(files);
+}
+
 function EagleScriptPanel({
   mode,
   canEdit,
@@ -5414,107 +5647,31 @@ function EagleScriptPanel({
 }){
   const editing=mode==='edit'&&canEdit;
 
-  const [script,setScript]=useState<EagleScriptDocument>({
-    version:1,
-    title:'Eagle Scout Court of Honor Script',
-    blocks:[]
-  });
-
   const [loading,setLoading]=useState(true);
   const [saving,setSaving]=useState(false);
-  const [dirty,setDirty]=useState(false);
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
-  const [activeBlockId,setActiveBlockId]=useState('');
-  const [showVariables,setShowVariables]=useState(false);
-  const [
-    selectedOptionalSectionIds,
-    setSelectedOptionalSectionIds
-  ]=useState<string[]>([]);
-  
-const [exportVariables,setExportVariables]=
-  useState<EagleScriptExportVariables>({});
 
-const [newVariableName,setNewVariableName]=
-  useState('');
+  const [template,setTemplate]=useState<any>(null);
+  const [templateBytes,setTemplateBytes]=
+    useState<Uint8Array|null>(null);
 
-const variableSelection=useRef<Range|null>(null);
+  const [selectedFile,setSelectedFile]=
+    useState<File|null>(null);
 
-useEffect(()=>{
-  const trackSelection=()=>{
-    const editor=editors.current[activeBlockId];
+  const [variables,setVariables]=useState<
+    EagleScriptTemplateVariable[]
+  >([]);
 
-    if(!editor)
-      return;
-
-    const selection=window.getSelection();
-
-    if(
-      selection&&
-      selection.rangeCount>0&&
-      selection.anchorNode&&
-      selection.focusNode&&
-      editor.contains(selection.anchorNode)&&
-      editor.contains(selection.focusNode)
-    ){
-      variableSelection.current=
-        selection.getRangeAt(0).cloneRange();
-    }
-  };
-
-  document.addEventListener(
-    'selectionchange',
-    trackSelection
-  );
-
-  return ()=>{
-    document.removeEventListener(
-      'selectionchange',
-      trackSelection
-    );
-  };
-},[activeBlockId]);
-  
-  const editors=useRef<
-    Record<string,HTMLDivElement|null>
+  const [values,setValues]=useState<
+    Record<string,string>
   >({});
 
-  const editorHtml=(editor:HTMLDivElement|null)=>{
-  if(!editor)
-    return '';
-
-  const clone=editor.cloneNode(true) as HTMLDivElement;
-
-  clone.querySelectorAll(
-    'span[data-eagle-variable]'
-  ).forEach(element=>{
-    const label=eagleScriptDecodeVariable(
-      element.getAttribute('data-eagle-variable')
-    );
-
-    if(label)
-      element.textContent=label;
-
-    element.removeAttribute('data-remove');
+  const [dirty,setDirty]=useState(false);
+  const [scan,setScan]=useState<EagleScriptTemplateScan>({
+    ordered:[],
+    missing:[]
   });
-
-  return clone.innerHTML;
-};
-
-const rememberVariableSelection=(editor:HTMLDivElement)=>{
-  const selection=window.getSelection();
-
-  if(
-    selection&&
-    selection.rangeCount>0&&
-    editor.contains(selection.getRangeAt(0).commonAncestorContainer)
-  ){
-    variableSelection.current=
-      selection.getRangeAt(0).cloneRange();
-  }
-};
-
-  const importInput=useRef<HTMLInputElement|null>(null);
 
   const markDirty=()=>{
     setDirty(true);
@@ -5522,995 +5679,610 @@ const rememberVariableSelection=(editor:HTMLDivElement)=>{
     setMessage('');
   };
 
-  useEffect(()=>{
-    let mounted=true;
+  const scanTemplate=(
+    bytes:Uint8Array,
+    configuredVariables:EagleScriptTemplateVariable[]
+  )=>{
+    const result=eagleScriptScanDocx(
+      bytes,
+      configuredVariables
+    );
 
-    api('/eagle-resources/script')
-      .then((result:any)=>{
-        if(!mounted)
-          return;
+    setScan(result);
+    return result;
+  };
 
-        const data=result?.script;
+  const load=async()=>{
+    setLoading(true);
+    setError('');
 
-        if(
-          data&&
-          Array.isArray(data.blocks)
-        ){
-          setScript({
-            version:1,
-            title:String(
-              data.title||
-              'Eagle Scout Court of Honor Script'
-            ),
-            blocks:data.blocks
-          });
-        }
+    try{
+      const result:any=await api(
+        '/eagle-resources/script-template'
+      );
 
-        setDirty(false);
-        onDirtyChange(false);
-      })
-      .catch((e:any)=>{
-        if(mounted){
-          setError(
-            e?.message||
-            'Unable to load the script.'
+      const loadedVariables:
+        EagleScriptTemplateVariable[]=
+        Array.isArray(result.variables)?
+          result.variables.map((item:any)=>({
+            variable:String(item.variable||''),
+            description:String(item.description||'')
+          })):
+          [];
+
+      setTemplate(result.template||null);
+      setVariables(loadedVariables);
+
+      if(result.template?.uploaded){
+        const response=await fetch(
+          '/api/eagle-resources/script-template/download',
+          {credentials:'include'}
+        );
+
+        if(!response.ok){
+          const data=await response.json().catch(()=>null);
+
+          throw new Error(
+            data?.error||
+            'Unable to download the script template.'
           );
         }
-      })
-      .finally(()=>{
-        if(mounted)
-          setLoading(false);
-      });
 
-    return ()=>{
-      mounted=false;
-    };
-  },[onDirtyChange]);
+        const bytes=new Uint8Array(
+          await response.arrayBuffer()
+        );
 
-  const getCurrentScript=():EagleScriptDocument=>({
-    ...script,
-    blocks:script.blocks.map(block=>({
-      ...block,
-      html:
-        editorHtml(editors.current[block.id])||
-        block.html
-    }))
-  });
+        setTemplateBytes(bytes);
+        scanTemplate(bytes,loadedVariables);
+      }else{
+        setTemplateBytes(null);
+        setScan({ordered:[],missing:[]});
+      }
 
-  const syncBlock=(
-    id:string,
-    html?:string
-  )=>{
-    const value=
-      html??
-      editorHtml(editors.current[id])??
-      '';
-
-    setScript(current=>({
-      ...current,
-      blocks:current.blocks.map(block=>
-        block.id===id?
-          {...block,html:value}:
-          block
-      )
-    }));
+      setDirty(false);
+      onDirtyChange(false);
+    }catch(e:any){
+      setError(
+        e?.message||
+        'Unable to load the script template.'
+      );
+    }finally{
+      setLoading(false);
+    }
   };
 
-  const updateBlock=(
-    id:string,
-    updates:Partial<EagleScriptBlock>
+  useEffect(()=>{
+    load();
+  },[]);
+
+  useEffect(()=>{
+    onDirtyChange(dirty);
+  },[dirty,onDirtyChange]);
+
+  const updateVariable=(
+    index:number,
+    changes:Partial<EagleScriptTemplateVariable>
   )=>{
-    setScript(current=>({
-      ...current,
-      blocks:current.blocks.map(block=>
-        block.id===id?
-          {...block,...updates}:
-          block
+    setVariables(current=>
+      current.map((item,i)=>
+        i===index?
+          {...item,...changes}:
+          item
       )
-    }));
+    );
 
     markDirty();
   };
 
-  const addBlock=(
-    type:EagleScriptBlock['type']
-  )=>{
-    const id=crypto.randomUUID();
-
-    const block:EagleScriptBlock={
-      id,
-      type,
-      title:
-        type==='section'?
-          'New Section':
-        type==='note'?
-          'Stage Direction':
-          '',
-      speaker:
-        type==='speaker'?
-          'Speaker Name':
-          '',
-      color:'#D0E0E3',
-      optional:false,
-      html:'<p></p>'
-    };
-
-    setScript(current=>({
+  const addVariable=()=>{
+    setVariables(current=>[
       ...current,
-      blocks:[...current.blocks,block]
-    }));
+      {variable:'',description:''}
+    ]);
 
-    setActiveBlockId(id);
     markDirty();
   };
 
-  const removeBlock=(id:string)=>{
-    if(!window.confirm(
-      'Delete this script section?'
-    )){
+  const removeVariable=(index:number)=>{
+    setVariables(current=>
+      current.filter((_,i)=>i!==index)
+    );
+
+    markDirty();
+  };
+
+  const chooseFile=async(file:File|null)=>{
+    setSelectedFile(file);
+    setMessage('');
+
+    if(!file)
+      return;
+
+    if(!file.name.toLowerCase().endsWith('.docx')){
+      setError('Choose a Microsoft Word .docx file.');
+      setSelectedFile(null);
       return;
     }
 
-    setScript(current=>({
-      ...current,
-      blocks:current.blocks.filter(
-        block=>block.id!==id
-      )
-    }));
+    if(file.size===0||file.size>20*1024*1024){
+      setError('The DOCX file must be between 1 byte and 20 MB.');
+      setSelectedFile(null);
+      return;
+    }
 
-    delete editors.current[id];
-    markDirty();
-  };
-
-  const moveBlock=(
-    id:string,
-    direction:-1|1
-  )=>{
-    setScript(current=>{
-      const blocks=[...current.blocks];
-      const from=blocks.findIndex(
-        block=>block.id===id
+    try{
+      const bytes=new Uint8Array(
+        await file.arrayBuffer()
       );
 
-      const to=from+direction;
+      const result=scanTemplate(
+        bytes,
+        variables
+      );
 
-      if(
-        from<0||
-        to<0||
-        to>=blocks.length
-      ){
-        return current;
+      setTemplateBytes(bytes);
+      setError('');
+
+      if(result.missing.length){
+        setMessage(
+          'The uploaded template is missing one or more configured variables.'
+        );
+      }else{
+        setMessage(
+          'Template loaded. All configured variables were found.'
+        );
       }
 
-      [blocks[from],blocks[to]]=[
-        blocks[to],
-        blocks[from]
-      ];
+      markDirty();
+    }catch(e:any){
+      setError(
+        e?.message||
+        'Unable to read the selected DOCX file.'
+      );
 
-      return {...current,blocks};
-    });
-
-    markDirty();
+      setSelectedFile(null);
+      setTemplateBytes(null);
+    }
   };
 
-  const runFormat=(command:string)=>{
-    const editor=editors.current[activeBlockId];
-
-    if(!editor)
-      return;
-
-    editor.focus();
-    document.execCommand(command,false);
-
-    syncBlock(activeBlockId,editor.innerHTML);
-    markDirty();
-  };
-
-const insertVariable=(rawLabel:string)=>{
-  const editor=editors.current[activeBlockId];
-  const label=rawLabel.trim();
-
-  if(!editor||!label)
-    return;
-
-  if(label.length>100){
-    setError('Variable names cannot exceed 100 characters.');
-    return;
-  }
-
-  const chip=document.createElement('span');
-
-  chip.setAttribute(
-    'data-eagle-variable',
-    encodeURIComponent(label)
-  );
-
-  chip.setAttribute('contenteditable','false');
-  chip.textContent=label;
-
-  const beforeText=document.createTextNode('\u200B');
-  const afterText=document.createTextNode('\u200B');
-
-  let range=variableSelection.current;
-
-  if(
-    !range||
-    !editor.contains(range.commonAncestorContainer)
-  ){
-    range=document.createRange();
-    range.selectNodeContents(editor);
-    range.collapse(false);
-  }
-
-  editor.focus();
-
-  const selection=window.getSelection();
-
-  selection?.removeAllRanges();
-  selection?.addRange(range);
-
-  range.deleteContents();
-
-  const fragment=document.createDocumentFragment();
-
-  fragment.appendChild(beforeText);
-  fragment.appendChild(chip);
-  fragment.appendChild(afterText);
-
-  range.insertNode(fragment);
-
-  range.setStart(afterText,1);
-  range.collapse(true);
-
-  selection?.removeAllRanges();
-  selection?.addRange(range);
-
-  variableSelection.current=range.cloneRange();
-
-  syncBlock(activeBlockId);
-  markDirty();
-  setNewVariableName('');
-};
-
-  const saveScript=async()=>{
+  const save=async()=>{
     if(!editing)
       return;
+
+    const cleaned=variables.map(item=>({
+      variable:item.variable.trim(),
+      description:item.description.trim()
+    }));
+
+    if(
+      cleaned.some(item=>
+        !item.variable||!item.description
+      )
+    ){
+      setError(
+        'Every variable needs both a Variable string and a Description.'
+      );
+      return;
+    }
+
+    const seen=new Set<string>();
+
+    for(const item of cleaned){
+      if(seen.has(item.variable)){
+        setError(
+          `The variable "${item.variable}" appears more than once.`
+        );
+        return;
+      }
+
+      seen.add(item.variable);
+    }
+
+    if(selectedFile){
+      if(!templateBytes){
+        setError('The selected DOCX file could not be read.');
+        return;
+      }
+
+      const validation=scanTemplate(
+        templateBytes,
+        cleaned
+      );
+
+      if(validation.missing.length){
+        setError(
+          'The template is missing these configured variables: '+
+          validation.missing.join(', ')
+        );
+        return;
+      }
+    }else if(templateBytes){
+      const validation=scanTemplate(
+        templateBytes,
+        cleaned
+      );
+
+      if(validation.missing.length){
+        setError(
+          'The template is missing these configured variables: '+
+          validation.missing.join(', ')
+        );
+        return;
+      }
+    }
 
     setSaving(true);
     setError('');
     setMessage('');
 
     try{
-      const current=getCurrentScript();
+      if(selectedFile){
+        const form=new FormData();
+        form.append('file',selectedFile);
 
-      const result:any=await put(
-        '/admin/eagle-resources/script',
-        {script:current}
+        const upload=await fetch(
+          '/api/admin/eagle-resources/script-template',
+          {
+            method:'PUT',
+            credentials:'include',
+            body:form
+          }
+        );
+
+        const uploadResult=await upload.json().catch(()=>null);
+
+        if(!upload.ok){
+          throw new Error(
+            uploadResult?.error||
+            'Unable to upload the DOCX template.'
+          );
+        }
+      }
+
+      await put(
+        '/admin/eagle-resources/script-template/variables',
+        {variables:cleaned}
       );
 
-      const saved=result?.script||current;
-
-      setScript(saved);
+      setVariables(cleaned);
+      setSelectedFile(null);
       setDirty(false);
       onDirtyChange(false);
-      setMessage('Script saved.');
+      setMessage('Script template settings saved.');
+
+      await load();
     }catch(e:any){
       setError(
         e?.message||
-        'Unable to save the script.'
+        'Unable to save the script template.'
       );
     }finally{
       setSaving(false);
     }
   };
 
-  const downloadEagleScript=()=>{
-    const current=getCurrentScript();
-
-    const blob=new Blob(
-      [JSON.stringify(current,null,2)],
-      {type:'application/json'}
-    );
-
-    const url=URL.createObjectURL(blob);
-    const anchor=document.createElement('a');
-
-    const filename=
-      current.title
-        .replace(/[^a-z0-9]+/gi,'-')
-        .replace(/^-|-$/g,'')
-        .toLowerCase()||
-      'eagle-scout-script';
-
-    anchor.href=url;
-    anchor.download=`${filename}.eaglescript`;
-    anchor.click();
-
-    URL.revokeObjectURL(url);
-  };
-
-  const downloadDocx=async()=>{
-    setError('');
-    setMessage('');
-
-    const current=getCurrentScript();
-
-    const includedScript:EagleScriptDocument={
-      ...current,
-      blocks:current.blocks.filter(block=>
-        !block.optional||
-        selectedOptionalSectionIds.includes(block.id)
-      )
-    };
-
-    const requiredFields=eagleScriptVariableFields(
-      includedScript.blocks
-    );
-    
-    for(const field of requiredFields){
-      if(!exportVariables[field.key]?.trim()){
-        setError(
-          `Enter ${field.label} for this export.`
-        );
-        return;
-      }
-    }
-
+  const downloadTemplate=async()=>{
     try{
-      const documentFile=eagleScriptBuildDocx(
-        includedScript,
-        exportVariables
+      const response=await fetch(
+        '/api/eagle-resources/script-template/download',
+        {credentials:'include'}
       );
 
-      const blob=await Packer.toBlob(documentFile);
+      if(!response.ok){
+        const data=await response.json().catch(()=>null);
+
+        throw new Error(
+          data?.error||
+          'Unable to download the template.'
+        );
+      }
+
+      const blob=await response.blob();
       const url=URL.createObjectURL(blob);
-
-      const filename=
-        includedScript.title
-          .replace(/[^a-z0-9]+/gi,'-')
-          .replace(/^-|-$/g,'')
-          .toLowerCase()||
-        'eagle-scout-script';
-
       const anchor=document.createElement('a');
 
       anchor.href=url;
-      anchor.download=`${filename}.docx`;
+      anchor.download=
+        template?.originalFilename||'Script.docx';
 
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
 
-      window.setTimeout(
-        ()=>URL.revokeObjectURL(url),
-        1000
-      );
-
-      setMessage('DOCX exported.');
+      URL.revokeObjectURL(url);
     }catch(e:any){
       setError(
         e?.message||
-        'Unable to export the DOCX document.'
+        'Unable to download the template.'
       );
     }
   };
 
-  const importEagleScript=async(
-    event:React.ChangeEvent<HTMLInputElement>
-  )=>{
-    const file=event.target.files?.[0];
-
-    if(!file)
+  const exportScript=()=>{
+    if(!templateBytes)
       return;
 
-    setError('');
-    setMessage('');
-
     try{
-      if(
-        dirty&&
-        !window.confirm(
-          'Importing will replace the current unsaved script. Continue?'
-        )
-      ){
+      const validation=eagleScriptScanDocx(
+        templateBytes,
+        variables
+      );
+
+      if(validation.missing.length){
+        setError(
+          'The template is missing these configured variables: '+
+          validation.missing.join(', ')
+        );
         return;
       }
 
-      if(file.size>400000){
-        throw new Error(
-          'The file is too large to import.'
-        );
-      }
-
-      const parsed=JSON.parse(await file.text());
-
-      if(!Array.isArray(parsed?.blocks)){
-        throw new Error(
-          'This is not a valid .eaglescript file.'
-        );
-      }
-
-      const allowedTypes=[
-        'speaker',
-        'note',
-        'section',
-        'pageBreak'
-      ];
-
-      const imported:EagleScriptDocument={
-        version:1,
-        title:String(
-          parsed.title||
-          'Eagle Scout Court of Honor Script'
-        ),
-        blocks:parsed.blocks.map((block:any)=>{
-          const oldType=String(block?.type||'');
-          const legacyOptional=oldType==='optional';
-
-          const type=
-            legacyOptional?
-              'section':
-            oldType==='paragraph'?
-              'speaker':
-            allowedTypes.includes(oldType)?
-              oldType:
-              'speaker';
-
-          return {
-            id:crypto.randomUUID(),
-            type,
-            title:String(block?.title||''),
-            speaker:String(block?.speaker||''),
-            color:
-              /^#[0-9a-f]{6}$/i.test(
-                String(block?.color||'')
-              )?
-                String(block.color):
-                '#003F87',
-            optional:
-              legacyOptional?
-                true:
-                block?.optional===true,
-            html:eagleScriptSanitizeHtml(
-              String(block?.html||'')
-            )
-          } as EagleScriptBlock;
-        })
-      };
-
-      editors.current={};
-      setScript(imported);
-      markDirty();
-      setMessage(
-        'Script imported. Save to keep these changes.'
+      const output=eagleScriptReplaceDocx(
+        templateBytes,
+        variables,
+        values
       );
+
+      const blob=new Blob(
+        [output as BlobPart],
+        {
+          type:
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        }
+      );
+
+      const url=URL.createObjectURL(blob);
+      const anchor=document.createElement('a');
+
+      const base=String(
+        template?.originalFilename||'Script.docx'
+      ).replace(/\.docx$/i,'');
+
+      anchor.href=url;
+      anchor.download=`${base}-completed.docx`;
+
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+
+      URL.revokeObjectURL(url);
+      setError('');
     }catch(e:any){
       setError(
         e?.message||
-        'Unable to import this script.'
+        'Unable to create the completed script.'
       );
-    }finally{
-      event.target.value='';
     }
   };
 
-  const includedBlocks=script.blocks.filter(block=>
-    !block.optional||
-    selectedOptionalSectionIds.includes(block.id)
-  );
+  if(loading){
+    return <p className="muted">Loading script template…</p>;
+  }
 
-const variableFields=eagleScriptVariableFields(
-  includedBlocks
-);
-  
-  if(loading)
-    return <div className="muted">Loading script…</div>;
+  if(editing){
+    return <div className="eagle-script-template-editor">
+      <h3>Word Template</h3>
 
-  return <div className="eagle-script">
-    {error&&
-      <div className="member-notice">
-        {error}
-      </div>
-    }
+      <p className="muted">
+        Upload the master Court of Honor script as a DOCX file.
+        You can download it, edit it in Word or another document
+        editor, and upload the revised version here.
+      </p>
 
-    {message&&
-      <p className="muted">{message}</p>
-    }
+      {template?.uploaded&&
+        <div className="eagle-script-template-current">
+          <strong>Current template:</strong>
+          {' '}
+          {template.originalFilename}
 
-    {!editing&&
-      <div className="eagle-script-export-options">
-        <h2>Export Court of Honor Script</h2>
+          <button
+            type="button"
+            onClick={downloadTemplate}
+          >
+            Download DOCX
+          </button>
+        </div>
+      }
 
-        <p className="muted">
-          Select the optional sections to include, then
-          provide the information needed for this script.
-        </p>
+      <label>
+        {template?.uploaded?
+          'Upload a replacement DOCX':
+          'Upload DOCX template'
+        }
 
-        <div className="eagle-script-optional-sections">
-          <strong>Optional Sections</strong>
-
-          {script.blocks.some(block=>
-            block.type==='section'&&block.optional
-          )?
-            script.blocks
-              .filter(block=>
-                block.type==='section'&&block.optional
-              )
-              .map(block=>
-                <label
-                  key={block.id}
-                  className="eagle-script-checkbox"
-                >
-                  <input
-                    type="checkbox"
-                    checked={selectedOptionalSectionIds.includes(
-                      block.id
-                    )}
-                    onChange={e=>
-                      setSelectedOptionalSectionIds(current=>
-                        e.target.checked?
-                          [...current,block.id]:
-                          current.filter(id=>id!==block.id)
-                      )
-                    }
-                  />
-                  Include this section: {block.title||'Untitled Section'}
-                </label>
-              ):
-              <p className="muted">
-                There are no optional sections.
-              </p>
+        <input
+          type="file"
+          accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+          onChange={e=>
+            chooseFile(
+              e.target.files?.[0]||null
+            )
           }
+          disabled={saving}
+        />
+      </label>
+
+      {selectedFile&&
+        <p className="muted">
+          Selected: {selectedFile.name}
+        </p>
+      }
+
+      <div className="eagle-script-variable-editor">
+        <div className="eagle-script-variable-heading">
+          <div>
+            <h3>Configure Variables</h3>
+            <p className="muted">
+              The Variable must exactly match text in the DOCX.
+              The Description is what people will see when filling
+              out the script.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={addVariable}
+            disabled={saving}
+          >
+            Add Variable
+          </button>
         </div>
 
-        {variableFields.map(field=>
-          <label key={field.key}>
-            {field.label}
-            <input
-              type="text"
-              value={exportVariables[field.key]||''}
-              onChange={e=>
-                setExportVariables(current=>({
-                  ...current,
-                  [field.key]:e.target.value
-                }))
-              }
-            />
-          </label>
+        {variables.map((item,index)=>
+          <div
+            className="eagle-script-variable-row"
+            key={`${index}-${item.variable}`}
+          >
+            <label>
+              Variable
+              <input
+                value={item.variable}
+                onChange={e=>
+                  updateVariable(index,{
+                    variable:e.target.value
+                  })
+                }
+                maxLength={200}
+                disabled={saving}
+                placeholder="Exact text in DOCX"
+              />
+            </label>
+
+            <label>
+              Description
+              <input
+                value={item.description}
+                onChange={e=>
+                  updateVariable(index,{
+                    description:e.target.value
+                  })
+                }
+                maxLength={200}
+                disabled={saving}
+                placeholder="What the person filling out the form sees"
+              />
+            </label>
+
+            <button
+              type="button"
+              className="danger"
+              onClick={()=>removeVariable(index)}
+              disabled={saving}
+              aria-label={`Remove variable ${item.variable||index+1}`}
+            >
+              Remove
+            </button>
+          </div>
         )}
 
+        {!variables.length&&
+          <p className="muted">
+            No variables configured. Add a variable to get started.
+          </p>
+        }
+      </div>
+
+      {templateBytes&&
+        <div className="eagle-script-template-validation">
+          {scan.missing.length?
+            <>
+              <p className="error">
+                These configured variables were not found in the
+                selected template:
+              </p>
+              <ul>
+                {scan.missing.map(variable=>
+                  <li key={variable}>{variable}</li>
+                )}
+              </ul>
+            </>:
+            <p className="success">
+              All configured variables were found in the template.
+            </p>
+          }
+        </div>
+      }
+
+      {error&&<p className="error">{error}</p>}
+      {message&&<p className="muted">{message}</p>}
+
+      <div className="eagle-resource-save-actions">
         <button
           type="button"
           className="primary"
-          onClick={downloadDocx}
+          onClick={save}
+          disabled={saving||!dirty}
         >
-          Download DOCX
+          {saving?'Saving…':'Save Changes'}
         </button>
       </div>
-    }
 
-    {editing&&
-      <>
-        <div className="eagle-script-actions">
-          <button
-            type="button"
-            className="primary"
-            onClick={saveScript}
-            disabled={saving}
-          >
-            {saving?'Saving…':'Save Script'}
-          </button>
-
-          <button
-            type="button"
-            onClick={downloadEagleScript}
-          >
-            Export .eaglescript
-          </button>
-
-          <button
-            type="button"
-            onClick={()=>importInput.current?.click()}
-          >
-            Import .eaglescript
-          </button>
-
-          <input
-            ref={importInput}
-            type="file"
-            accept=".eaglescript,.json,application/json"
-            hidden
-            onChange={importEagleScript}
-          />
-        </div>
-
-        <label className="eagle-script-title">
-          Script Title
-          <input
-            value={script.title}
-            maxLength={200}
-            onChange={e=>{
-              setScript(current=>({
-                ...current,
-                title:e.target.value
-              }));
-              markDirty();
-            }}
-          />
-        </label>
-
-        <div className="eagle-script-toolbar">
-          {[
-            ['bold','B'],
-            ['italic','I'],
-            ['underline','U'],
-            ['insertUnorderedList','• Bullets'],
-            ['insertOrderedList','1. Numbered List']
-          ].map(([command,label])=>
-            <button
-              key={command}
-              type="button"
-              onMouseDown={e=>e.preventDefault()}
-              onClick={()=>runFormat(command)}
-            >
-              {label}
-            </button>
-          )}
-
-          <button
-            type="button"
-            onMouseDown={e=>e.preventDefault()}
-            onClick={()=>setShowVariables(v=>!v)}
-          >
-            Insert Variable
-          </button>
-        </div>
-
-{showVariables&&
-  <div className="eagle-script-variables">
-    <input
-      type="text"
-      value={newVariableName}
-      maxLength={100}
-      placeholder="Variable Name"
-      aria-label="Variable Name"
-      onChange={e=>setNewVariableName(e.target.value)}
-    />
-
-    <button
-      type="button"
-      onMouseDown={e=>e.preventDefault()}
-      disabled={!newVariableName.trim()}
-      onClick={()=>insertVariable(newVariableName)}
-    >
-      Add Variable
-    </button>
-  </div>
-}
-
-        <div className="eagle-script-add-block">
-          <span>Add section:</span>
-
-          <button
-            type="button"
-            onClick={()=>addBlock('speaker')}
-          >
-            Speaker
-          </button>
-
-          <button
-            type="button"
-            onClick={()=>addBlock('section')}
-          >
-            Section
-          </button>
-
-          <button
-            type="button"
-            onClick={()=>addBlock('note')}
-          >
-            Note
-          </button>
-
-          <button
-            type="button"
-            onClick={()=>addBlock('pageBreak')}
-          >
-            Page Break
-          </button>
-        </div>
-      </>
-    }
-
-  {editing&&
-    <div className="eagle-script-blocks">
-      {script.blocks.map((block,index)=>{
-
-        if(block.type==='pageBreak'){
-          return <div
-            key={block.id}
-            className="eagle-script-page-break"
-          >
-            <span>Page Break</span>
-
-            {editing&&
-              <button
-                type="button"
-                onClick={()=>removeBlock(block.id)}
-              >
-                Delete
-              </button>
-            }
-          </div>;
-        }
-
-        return <section
-          key={block.id}
-          className={
-            'eagle-script-block '+
-            (block.type==='note'?
-              'eagle-script-note':
-              '')
-          }
-        >
-          {editing&&
-            <div className="eagle-script-block-actions">
-              <button
-                type="button"
-                aria-label="Move section up"
-                disabled={index===0}
-                onClick={()=>moveBlock(block.id,-1)}
-              >
-                ∧
-              </button>
-
-              <button
-                type="button"
-                aria-label="Move section down"
-                disabled={index===script.blocks.length-1}
-                onClick={()=>moveBlock(block.id,1)}
-              >
-                ∨
-              </button>
-
-              <button
-                type="button"
-                onClick={()=>removeBlock(block.id)}
-              >
-                −
-              </button>
-            </div>
-          }
-
-          {block.type==='speaker'&&
-            (() => {
-              const speakerPalette=
-                eagleScriptSpeakerPalette(block.color);
-
-              return (
-                <div className="eagle-script-speaker">
-                  {editing?
-                    <div className="eagle-script-speaker-editor">
-                      <label>
-                        Speaker
-                        <input
-                          value={block.speaker}
-                          style={{
-                            backgroundColor:speakerPalette.dark
-                          }}
-                          onChange={e=>
-                            updateBlock(block.id,{
-                              speaker:e.target.value
-                            })
-                          }
-                        />
-                      </label>
-
-                      <div
-                        className="eagle-script-color-swatches"
-                        role="group"
-                        aria-label="Speaker color"
-                      >
-                        {EAGLE_SCRIPT_SPEAKER_COLORS.map(color=>
-                          <button
-                            key={color.name}
-                            type="button"
-                            className="eagle-script-color-swatch"
-                            title={color.name}
-                            aria-label={color.name}
-                            aria-pressed={
-                              speakerPalette.name===color.name
-                            }
-                            style={{
-                              backgroundColor:color.dark
-                            }}
-                            onClick={()=>
-                              updateBlock(block.id,{
-                                color:color.dark
-                              })
-                            }
-                          >
-                            {speakerPalette.name===color.name&&
-                              <span aria-hidden="true">✓</span>
-                            }
-                          </button>
-                        )}
-                      </div>
-                    </div>:
-                    <strong
-                      style={{
-                        backgroundColor:speakerPalette.dark
-                      }}
-                    >
-                      {block.speaker}
-                    </strong>
-                  }
-                </div>
-              );
-            })()
-          }
-
-          {block.type==='section'&&
-            <div className="eagle-script-block-heading">
-              {editing?
-                <>
-                  <label>
-                    Section Title
-                    <input
-                      value={block.title}
-                      onChange={e=>
-                        updateBlock(block.id,{
-                          title:e.target.value
-                        })
-                      }
-                    />
-                  </label>
-
-                  <label className="eagle-script-checkbox">
-                    <input
-                      type="checkbox"
-                      checked={block.optional}
-                      onChange={e=>
-                        updateBlock(block.id,{
-                          optional:e.target.checked
-                        })
-                      }
-                    />
-                    Optional
-                  </label>
-                </>:
-                <strong>{block.title}</strong>
-              }
-            </div>
-          }
-
-          {block.type==='note'&&editing&&
-            <label>
-              Note Title
-              <input
-                value={block.title}
-                onChange={e=>
-                  updateBlock(block.id,{
-                    title:e.target.value
-                  })
-                }
-              />
-            </label>
-          }
-
-          {block.type==='note'&&!editing&&
-            block.title&&
-            <strong>{block.title}</strong>
-          }
-
-          {(block.type==='speaker'||block.type==='note')&&
-          (editing?
-            <div
-              ref={element=>{
-                editors.current[block.id]=element;
-
-                if(
-                  element&&
-                  element.dataset.initialized!=='true'
-                ){
-                  element.innerHTML=block.html||'<p></p>';
-                  element.dataset.initialized='true';
-                }
-              }}
-              className="eagle-script-editable"
-              style={
-                block.type==='speaker'?
-                  {
-                    backgroundColor:
-                      eagleScriptSpeakerPalette(block.color).light
-                  }:
-                  undefined
-              }
-              contentEditable
-              suppressContentEditableWarning
-              role="textbox"
-              aria-label={
-                block.type==='note'?
-                  'Script note':
-                  'Script text'
-              }
-onFocus={e=>{
-  setActiveBlockId(block.id);
-  rememberVariableSelection(e.currentTarget);
-}}
-onMouseUp={e=>
-  rememberVariableSelection(e.currentTarget)
-}
-onKeyUp={e=>
-  rememberVariableSelection(e.currentTarget)
-}
-onInput={()=>{
-  syncBlock(block.id);
-  markDirty();
-}}
-onClick={e=>{
-  const chip=(e.target as HTMLElement).closest(
-    'span[data-eagle-variable]'
-  ) as HTMLElement|null;
-
-  if(!chip||!e.currentTarget.contains(chip))
-    return;
-
-  if(chip.dataset.remove==='true'){
-    chip.remove();
-  }else{
-    chip.dataset.remove='true';
-    chip.textContent='Remove';
+      {dirty&&
+        <p className="muted">
+          Unsaved script template changes.
+        </p>
+      }
+    </div>;
   }
 
-  syncBlock(block.id);
-  markDirty();
-}}
-              onPaste={e=>{
-                e.preventDefault();
-              
-                const html=e.clipboardData.getData('text/html');
-                const text=e.clipboardData.getData('text/plain');
-              
-                if(html){
-                  document.execCommand(
-                    'insertHTML',
-                    false,
-                    eagleScriptSanitizeHtml(html)
-                  );
-                }else{
-                  document.execCommand(
-                    'insertText',
-                    false,
-                    text
-                  );
-                }
-              
-                syncBlock(
-                  block.id,
-                  e.currentTarget.innerHTML
-                );
-              
-                markDirty();
-              }}
-            />:
-            <div
-              className="eagle-script-rendered"
-              dangerouslySetInnerHTML={{
-                __html:block.html
-              }}
-            />
-          )}
-        </section>;
-      })}
-    </div>
-    }
-
-    {dirty&&editing&&
+  if(!template?.uploaded||!templateBytes){
+    return <div>
       <p className="muted">
-        Unsaved script changes.
+        The Eagle Scout Court of Honor script template has not
+        been uploaded yet.
       </p>
-    }
+      {error&&<p className="error">{error}</p>}
+    </div>;
+  }
+
+  if(scan.missing.length){
+    return <div>
+      <p className="error">
+        The script template is missing configured variables.
+        An administrator must update the template or its variable
+        configuration before it can be completed.
+      </p>
+      <ul>
+        {scan.missing.map(variable=>
+          <li key={variable}>{variable}</li>
+        )}
+      </ul>
+    </div>;
+  }
+
+  return <div className="eagle-script-form">
+    <p className="muted">
+      Complete the fields below to generate the Court of Honor
+      script. The finished document will retain the formatting
+      and layout of the uploaded Word template.
+    </p>
+
+    {scan.ordered.map(item=>
+      <label key={item.variable}>
+        {item.description}
+        <textarea
+          value={values[item.variable]||''}
+          onChange={e=>
+            setValues(current=>({
+              ...current,
+              [item.variable]:e.target.value
+            }))
+          }
+          rows={item.variable==='[Minute]'?4:2}
+        />
+      </label>
+    )}
+
+    {error&&<p className="error">{error}</p>}
+
+    <div className="eagle-resource-save-actions">
+      <button
+        type="button"
+        className="primary"
+        onClick={exportScript}
+      >
+        Export Completed DOCX
+      </button>
+    </div>
   </div>;
 }
 
